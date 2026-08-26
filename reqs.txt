@@ -3,3 +3,6 @@ matplotlib
 pycocotools
 jupyter
 pillow
+torch
+pandas
+tqdm
