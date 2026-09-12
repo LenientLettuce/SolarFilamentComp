@@ -2,3 +2,4 @@ MAGFiLO_1.0_Kaggle_2026
 .venv
 best_model.pth
 last_model.pth
+cache/

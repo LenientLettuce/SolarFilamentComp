@@ -1,0 +1,452 @@
+"""Persistent, lazy tile cache for the MAGFiLO training data.
+
+The SQLite database is both the manifest (sample_id -> row) and the payload store.
+Only one source image and mask are decoded while building, and only one tile is
+decompressed by a Dataset worker at a time.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import zlib
+from collections import defaultdict
+from pathlib import Path
+from typing import Callable, Iterable, Sequence
+
+import numpy as np
+import torch
+from PIL import Image, ImageDraw
+from torch.utils.data import Dataset
+
+try:
+    import cv2
+
+    cv2.setNumThreads(0)
+except ImportError:  # Pillow keeps the cache builder usable in minimal environments.
+    cv2 = None
+
+
+CACHE_SCHEMA_VERSION = 1
+DEFAULT_TILE_SIZE = 512
+CODEC = "zlib-uint8-v1"
+RASTERIZER = "opencv-fillpoly-v1" if cv2 is not None else "pillow-polygon-v1"
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def preprocessing_config(annotation_path: str | Path, tile_size: int = DEFAULT_TILE_SIZE) -> dict:
+    """Return all metadata that changes the bytes stored in the cache."""
+    annotation_path = Path(annotation_path)
+    return {
+        "schema_version": CACHE_SCHEMA_VERSION,
+        "annotation_sha256": _sha256_file(annotation_path),
+        "tile_size": int(tile_size),
+        "image_mode": "L",
+        "image_dtype": "uint8",
+        "mask_dtype": "uint8",
+        "edge_policy": "drop_incomplete",
+        "rasterizer": RASTERIZER,
+        "codec": CODEC,
+    }
+
+
+def config_hash(config: dict) -> str:
+    encoded = json.dumps(config, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def default_cache_path(
+    cache_dir: str | Path, annotation_path: str | Path, tile_size: int = DEFAULT_TILE_SIZE
+) -> Path:
+    """Choose a deterministic cache filename for this annotation/configuration."""
+    signature = config_hash(preprocessing_config(annotation_path, tile_size))[:16]
+    return Path(cache_dir) / f"filament_tiles_{signature}.sqlite3"
+
+
+def _sample_id(source_image_id: str, source_file: str, row: int, col: int, tile_size: int) -> str:
+    identity = json.dumps(
+        [str(source_image_id), source_file, int(row), int(col), int(tile_size)],
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(identity).hexdigest()[:32]
+
+
+def _source_key(source_image_id: str, source_file: str) -> str:
+    identity = f"{source_image_id}\0{source_file}".encode("utf-8")
+    return hashlib.sha256(identity).hexdigest()[:32]
+
+
+def _connect_for_build(cache_path: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(cache_path, timeout=60)
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA synchronous=NORMAL")
+    connection.execute("PRAGMA foreign_keys=ON")
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS sources (
+            source_key TEXT PRIMARY KEY,
+            source_image_id TEXT NOT NULL,
+            source_file TEXT NOT NULL,
+            width INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            source_size INTEGER NOT NULL,
+            source_mtime_ns INTEGER NOT NULL,
+            expected_tiles INTEGER NOT NULL,
+            complete INTEGER NOT NULL CHECK (complete IN (0, 1))
+        );
+        CREATE TABLE IF NOT EXISTS samples (
+            sample_id TEXT PRIMARY KEY,
+            source_key TEXT NOT NULL REFERENCES sources(source_key) ON DELETE CASCADE,
+            source_image_id TEXT NOT NULL,
+            source_file TEXT NOT NULL,
+            tile_row INTEGER NOT NULL,
+            tile_col INTEGER NOT NULL,
+            y INTEGER NOT NULL,
+            x INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            width INTEGER NOT NULL,
+            has_filament INTEGER NOT NULL,
+            positive_pixels INTEGER NOT NULL,
+            image_blob BLOB NOT NULL,
+            mask_blob BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS samples_source_image_idx
+            ON samples(source_image_id, tile_row, tile_col);
+        CREATE INDEX IF NOT EXISTS samples_positive_idx
+            ON samples(has_filament);
+        """
+    )
+    return connection
+
+
+def _rasterize_mask(width: int, height: int, annotations: Sequence[dict]) -> np.ndarray:
+    if cv2 is not None:
+        mask = np.zeros((height, width), dtype=np.uint8)
+        for annotation in annotations:
+            for polygon in annotation.get("segmentation", []):
+                points = np.asarray(polygon, dtype=np.int32).reshape(-1, 2)
+                if len(points) >= 3:
+                    cv2.fillPoly(mask, [points], 1)
+        return mask
+
+    mask_image = Image.new("L", (width, height), 0)
+    draw = ImageDraw.Draw(mask_image)
+    for annotation in annotations:
+        for polygon in annotation.get("segmentation", []):
+            values = np.asarray(polygon, dtype=np.int32).reshape(-1, 2)
+            if len(values) >= 3:
+                draw.polygon([tuple(point) for point in values], fill=1)
+    return np.asarray(mask_image, dtype=np.uint8)
+
+
+def _is_complete_source(
+    connection: sqlite3.Connection,
+    source_key: str,
+    source_size: int,
+    source_mtime_ns: int,
+    expected_tiles: int,
+) -> bool:
+    row = connection.execute(
+        """
+        SELECT s.source_size, s.source_mtime_ns, s.expected_tiles, s.complete,
+               COUNT(t.sample_id)
+        FROM sources AS s
+        LEFT JOIN samples AS t ON t.source_key = s.source_key
+        WHERE s.source_key = ?
+        GROUP BY s.source_key
+        """,
+        (source_key,),
+    ).fetchone()
+    return bool(
+        row
+        and row[0] == source_size
+        and row[1] == source_mtime_ns
+        and row[2] == expected_tiles
+        and row[3] == 1
+        and row[4] == expected_tiles
+    )
+
+
+def build_cache(
+    annotation_path: str | Path,
+    images_dir: str | Path,
+    cache_path: str | Path,
+    tile_size: int = DEFAULT_TILE_SIZE,
+    compression_level: int = 3,
+) -> dict:
+    """Sequentially build or resume a persistent tile cache.
+
+    Each source record is committed atomically. Existing complete records whose
+    source file size and modification time still match are skipped.
+    """
+    annotation_path = Path(annotation_path).resolve()
+    images_dir = Path(images_dir).resolve()
+    cache_path = Path(cache_path).resolve()
+    if tile_size <= 0:
+        raise ValueError("tile_size must be positive")
+    if not 0 <= compression_level <= 9:
+        raise ValueError("compression_level must be between 0 and 9")
+
+    config = preprocessing_config(annotation_path, tile_size)
+    signature = config_hash(config)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with annotation_path.open("r", encoding="utf-8") as handle:
+        coco = json.load(handle)
+    annotations_by_image: dict[str, list[dict]] = defaultdict(list)
+    for annotation in coco.get("annotations", []):
+        annotations_by_image[str(annotation["image_id"])].append(annotation)
+
+    connection = _connect_for_build(cache_path)
+    existing_signature = connection.execute(
+        "SELECT value FROM metadata WHERE key = 'config_hash'"
+    ).fetchone()
+    if existing_signature and existing_signature[0] != signature:
+        connection.close()
+        raise ValueError(
+            "Cache preprocessing metadata does not match. Use default_cache_path() "
+            "or choose a different cache_path for the new configuration."
+        )
+    connection.executemany(
+        "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+        [
+            ("config_hash", signature),
+            ("config", json.dumps(config, sort_keys=True)),
+            ("annotation_path", str(annotation_path)),
+            ("images_dir", str(images_dir)),
+        ],
+    )
+    connection.commit()
+
+    built_sources = 0
+    skipped_sources = 0
+    built_samples = 0
+    current_file: Path | None = None
+    current_image: np.ndarray | None = None
+
+    try:
+        image_records = sorted(coco.get("images", []), key=lambda item: (item["file_name"], str(item["id"])))
+        for image_info in image_records:
+            source_image_id = str(image_info["id"])
+            source_file = str(image_info["file_name"])
+            image_path = images_dir / source_file
+            stat = image_path.stat()
+            width = int(image_info["width"])
+            height = int(image_info["height"])
+            rows, cols = height // tile_size, width // tile_size
+            expected_tiles = rows * cols
+            source_key = _source_key(source_image_id, source_file)
+
+            if _is_complete_source(
+                connection, source_key, stat.st_size, stat.st_mtime_ns, expected_tiles
+            ):
+                skipped_sources += 1
+                continue
+
+            if current_file != image_path:
+                with Image.open(image_path) as image:
+                    current_image = np.asarray(image.convert("L"), dtype=np.uint8)
+                current_file = image_path
+            assert current_image is not None
+            if current_image.shape != (height, width):
+                raise ValueError(
+                    f"Image dimensions differ from annotations for {image_path}: "
+                    f"actual={current_image.shape[::-1]}, annotated={(width, height)}"
+                )
+            mask = _rasterize_mask(width, height, annotations_by_image[source_image_id])
+
+            with connection:
+                connection.execute("DELETE FROM sources WHERE source_key = ?", (source_key,))
+                connection.execute(
+                    """
+                    INSERT INTO sources(
+                        source_key, source_image_id, source_file, width, height,
+                        source_size, source_mtime_ns, expected_tiles, complete
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+                    """,
+                    (
+                        source_key,
+                        source_image_id,
+                        source_file,
+                        width,
+                        height,
+                        stat.st_size,
+                        stat.st_mtime_ns,
+                        expected_tiles,
+                    ),
+                )
+                rows_to_insert = []
+                for row in range(rows):
+                    y = row * tile_size
+                    for col in range(cols):
+                        x = col * tile_size
+                        image_tile = np.ascontiguousarray(
+                            current_image[y : y + tile_size, x : x + tile_size]
+                        )
+                        mask_tile = np.ascontiguousarray(mask[y : y + tile_size, x : x + tile_size])
+                        positive_pixels = int(mask_tile.sum())
+                        rows_to_insert.append(
+                            (
+                                _sample_id(source_image_id, source_file, row, col, tile_size),
+                                source_key,
+                                source_image_id,
+                                source_file,
+                                row,
+                                col,
+                                y,
+                                x,
+                                tile_size,
+                                tile_size,
+                                int(positive_pixels > 0),
+                                positive_pixels,
+                                sqlite3.Binary(zlib.compress(image_tile.tobytes(), compression_level)),
+                                sqlite3.Binary(zlib.compress(mask_tile.tobytes(), compression_level)),
+                            )
+                        )
+                connection.executemany(
+                    """
+                    INSERT INTO samples(
+                        sample_id, source_key, source_image_id, source_file,
+                        tile_row, tile_col, y, x, height, width, has_filament,
+                        positive_pixels, image_blob, mask_blob
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows_to_insert,
+                )
+                connection.execute(
+                    "UPDATE sources SET complete = 1 WHERE source_key = ?", (source_key,)
+                )
+            built_sources += 1
+            built_samples += expected_tiles
+    finally:
+        connection.close()
+
+    return {
+        "cache_path": str(cache_path),
+        "config_hash": signature,
+        "built_sources": built_sources,
+        "skipped_sources": skipped_sources,
+        "built_samples": built_samples,
+    }
+
+
+def sample_ids_for_source_images(
+    cache_path: str | Path,
+    source_image_ids: Iterable[str],
+    only_positive: bool = False,
+) -> list[str]:
+    """Select tile IDs for an external train/validation list of image IDs."""
+    requested = [str(item) for item in source_image_ids]
+    if not requested:
+        return []
+    result: list[str] = []
+    connection = sqlite3.connect(f"file:{Path(cache_path).resolve().as_posix()}?mode=ro", uri=True)
+    try:
+        # Stay below SQLite's commonly configured 999-variable limit.
+        for start in range(0, len(requested), 900):
+            group = requested[start : start + 900]
+            placeholders = ",".join("?" for _ in group)
+            positive_clause = " AND has_filament = 1" if only_positive else ""
+            rows = connection.execute(
+                f"""
+                SELECT sample_id FROM samples
+                WHERE source_image_id IN ({placeholders}){positive_clause}
+                ORDER BY source_image_id, tile_row, tile_col
+                """,
+                group,
+            )
+            result.extend(row[0] for row in rows)
+    finally:
+        connection.close()
+    return result
+
+
+class CachedFilamentTileDataset(Dataset):
+    """PyTorch Dataset that lazily reads one cached image/mask tile per item."""
+
+    def __init__(
+        self,
+        cache_path: str | Path,
+        sample_ids: Sequence[str],
+        transform: Callable | None = None,
+        return_metadata: bool = False,
+    ) -> None:
+        self.cache_path = str(Path(cache_path).resolve())
+        self.sample_ids = list(sample_ids)
+        self.transform = transform
+        self.return_metadata = return_metadata
+        self._connection: sqlite3.Connection | None = None
+        self._connection_pid: int | None = None
+
+    def __len__(self) -> int:
+        return len(self.sample_ids)
+
+    def _get_connection(self) -> sqlite3.Connection:
+        pid = os.getpid()
+        if self._connection is None or self._connection_pid != pid:
+            if self._connection is not None:
+                self._connection.close()
+            uri = f"file:{Path(self.cache_path).as_posix()}?mode=ro"
+            self._connection = sqlite3.connect(uri, uri=True, timeout=60)
+            self._connection.execute("PRAGMA query_only=ON")
+            self._connection_pid = pid
+        return self._connection
+
+    def __getitem__(self, index: int):
+        sample_id = self.sample_ids[index]
+        row = self._get_connection().execute(
+            """
+            SELECT image_blob, mask_blob, height, width, source_image_id,
+                   source_file, tile_row, tile_col, positive_pixels
+            FROM samples WHERE sample_id = ?
+            """,
+            (sample_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"Sample is absent from cache: {sample_id}")
+        image_blob, mask_blob, height, width = row[:4]
+        image = np.frombuffer(zlib.decompress(image_blob), dtype=np.uint8).reshape(height, width).copy()
+        mask = np.frombuffer(zlib.decompress(mask_blob), dtype=np.uint8).reshape(height, width).copy()
+        image_tensor = torch.from_numpy(image).float().unsqueeze(0).div_(255.0)
+        mask_tensor = torch.from_numpy(mask).float().unsqueeze(0)
+        if self.transform is not None:
+            image_tensor, mask_tensor = self.transform(image_tensor, mask_tensor)
+        if not self.return_metadata:
+            return image_tensor, mask_tensor
+        metadata = {
+            "sample_id": sample_id,
+            "source_image_id": row[4],
+            "source_file": row[5],
+            "row": row[6],
+            "col": row[7],
+            "positive_pixels": row[8],
+        }
+        return image_tensor, mask_tensor, metadata
+
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        state["_connection"] = None
+        state["_connection_pid"] = None
+        return state
+
+    def close(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+            self._connection_pid = None
+
+    def __del__(self) -> None:
+        self.close()
