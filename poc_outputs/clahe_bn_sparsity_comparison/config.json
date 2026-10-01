@@ -4,7 +4,7 @@
   "N_TRAIN_IMAGES": 500,
   "N_VAL_IMAGES": 100,
   "N_TEST_IMAGES": 100,
-  "IMAGE_SIZE": 128,
+  "IMAGE_SIZE": 256,
   "CLAHE_CLIP_LIMIT": 2.5,
   "CLAHE_GRID_SIZE": [
     8,
@@ -12,10 +12,10 @@
   ],
   "SEED": 42,
   "BATCH_SIZE": 8,
-  "NUM_EPOCHS": 20,
+  "NUM_EPOCHS": 30,
   "LEARNING_RATE": 0.003,
   "LEARNING_INTENSITY": 4.0,
-  "BASE_CHANNELS": 16,
+  "BASE_CHANNELS": 32,
   "NUM_WORKERS": 0,
   "THRESHOLD": 0.5,
   "TRAIN_BASELINE": true,
@@ -30,14 +30,15 @@
     6,
     9,
     13,
-    18
+    18,
+    24
   ],
-  "BN_SCALE_THRESHOLD": 0.07,
+  "BN_SCALE_THRESHOLD": 0.04,
   "SPARSITY_WEIGHT": 0.00015,
   "SPARSITY_START_EPOCH": 1,
   "SPARSITY_RAMP_EPOCHS": 2,
   "MIN_HIDDEN_CHANNELS": 4,
-  "MIN_LR": 0.0001,
+  "MIN_LR": 0.0005,
   "BENCHMARK_WARMUP": 10,
   "BENCHMARK_REPEATS": 50,
   "BLOCK_NAMES": [
@@ -47,11 +48,11 @@
     "dec2",
     "dec1"
   ],
-  "torch_version": "2.14.0+cu130",
-  "device": "cpu",
+  "torch_version": "2.13.0+cu132",
+  "device": "cuda",
   "preprocessing": "CLAHE only, after resizing",
   "selection": "final epoch",
   "split_policy": "filename disjoint, filament-positive only",
-  "baseline_checkpoint_path": "/home/mustafa/Mustafa/College Uni/Habib/Sem7/ADIP/SolarFilamentComp/poc_outputs/clahe_pruning_comparison/baseline_final.pt",
+  "baseline_checkpoint_path": "D:\\Habib\\6.5th Sem\\Kaggle\\Solar\\SolarFilamentComp\\poc_outputs\\clahe_pruning_comparison\\baseline_final.pt",
   "baseline_mode": "train"
 }
