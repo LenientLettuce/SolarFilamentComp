@@ -1,0 +1,698 @@
+[
+  {
+    "epoch": 3,
+    "threshold": 0.07,
+    "scores_before_pruning": [
+      {
+        "block": "enc1",
+        "channels": 16,
+        "gamma_min": 0.5712758898735046,
+        "gamma_median": 0.7590047717094421,
+        "gamma_max": 1.0906046628952026,
+        "gamma_mean": 0.8150281310081482,
+        "eligible_channels": 0
+      },
+      {
+        "block": "enc2",
+        "channels": 32,
+        "gamma_min": 0.09794005751609802,
+        "gamma_median": 0.47800904512405396,
+        "gamma_max": 0.7399008870124817,
+        "gamma_mean": 0.4856942296028137,
+        "eligible_channels": 0
+      },
+      {
+        "block": "bottleneck",
+        "channels": 64,
+        "gamma_min": 0.0012594162253662944,
+        "gamma_median": 0.09337157756090164,
+        "gamma_max": 0.5480309128761292,
+        "gamma_mean": 0.13748030364513397,
+        "eligible_channels": 26
+      },
+      {
+        "block": "dec2",
+        "channels": 32,
+        "gamma_min": 2.6783556677401066e-05,
+        "gamma_median": 0.2524973750114441,
+        "gamma_max": 0.7034313082695007,
+        "gamma_mean": 0.2779359221458435,
+        "eligible_channels": 5
+      },
+      {
+        "block": "dec1",
+        "channels": 16,
+        "gamma_min": 0.2954859435558319,
+        "gamma_median": 0.5912387371063232,
+        "gamma_max": 1.3438297510147095,
+        "gamma_mean": 0.7566980123519897,
+        "eligible_channels": 0
+      }
+    ],
+    "removals": [
+      {
+        "block": "bottleneck",
+        "before": 64,
+        "after": 38,
+        "threshold": 0.07,
+        "eligible_channels": 26,
+        "removed_channels": [
+          36,
+          13,
+          11,
+          33,
+          52,
+          24,
+          35,
+          0,
+          15,
+          43,
+          2,
+          31,
+          6,
+          8,
+          22,
+          48,
+          55,
+          39,
+          1,
+          53,
+          4,
+          5,
+          62,
+          37,
+          21,
+          34
+        ],
+        "removed_scores": [
+          0.0012594162253662944,
+          0.00266586197540164,
+          0.003382618073374033,
+          0.004400524310767651,
+          0.00582320848479867,
+          0.006065890192985535,
+          0.006384104024618864,
+          0.007281748577952385,
+          0.0074328212067484856,
+          0.007711745332926512,
+          0.007910029962658882,
+          0.008453313261270523,
+          0.008636035025119781,
+          0.010209303349256516,
+          0.014878676272928715,
+          0.01890384405851364,
+          0.01977606490254402,
+          0.0309956893324852,
+          0.03260263428092003,
+          0.03834341838955879,
+          0.04204607754945755,
+          0.04730016738176346,
+          0.059811875224113464,
+          0.06086708977818489,
+          0.0609513595700264,
+          0.06599116325378418
+        ],
+        "limited_by_minimum": false
+      },
+      {
+        "block": "dec2",
+        "before": 32,
+        "after": 27,
+        "threshold": 0.07,
+        "eligible_channels": 5,
+        "removed_channels": [
+          31,
+          27,
+          15,
+          20,
+          6
+        ],
+        "removed_scores": [
+          2.6783556677401066e-05,
+          0.0036417869850993156,
+          0.004098872188478708,
+          0.007194250822067261,
+          0.028508825227618217
+        ],
+        "limited_by_minimum": false
+      }
+    ]
+  },
+  {
+    "epoch": 4,
+    "threshold": 0.07,
+    "scores_before_pruning": [
+      {
+        "block": "enc1",
+        "channels": 16,
+        "gamma_min": 0.48698440194129944,
+        "gamma_median": 0.7289060950279236,
+        "gamma_max": 1.094933032989502,
+        "gamma_mean": 0.7954021096229553,
+        "eligible_channels": 0
+      },
+      {
+        "block": "enc2",
+        "channels": 32,
+        "gamma_min": 0.029088452458381653,
+        "gamma_median": 0.3861461877822876,
+        "gamma_max": 0.6814673542976379,
+        "gamma_mean": 0.3889019191265106,
+        "eligible_channels": 4
+      },
+      {
+        "block": "bottleneck",
+        "channels": 38,
+        "gamma_min": 0.0002848241711035371,
+        "gamma_median": 0.09893830865621567,
+        "gamma_max": 0.541419506072998,
+        "gamma_mean": 0.13907895982265472,
+        "eligible_channels": 16
+      },
+      {
+        "block": "dec2",
+        "channels": 27,
+        "gamma_min": 0.0006216088077053428,
+        "gamma_median": 0.2020220011472702,
+        "gamma_max": 0.7203444242477417,
+        "gamma_mean": 0.24435974657535553,
+        "eligible_channels": 7
+      },
+      {
+        "block": "dec1",
+        "channels": 16,
+        "gamma_min": 0.17771753668785095,
+        "gamma_median": 0.5748843550682068,
+        "gamma_max": 1.3492107391357422,
+        "gamma_mean": 0.7291612029075623,
+        "eligible_channels": 0
+      }
+    ],
+    "removals": [
+      {
+        "block": "enc2",
+        "before": 32,
+        "after": 28,
+        "threshold": 0.07,
+        "eligible_channels": 4,
+        "removed_channels": [
+          5,
+          24,
+          13,
+          8
+        ],
+        "removed_scores": [
+          0.029088452458381653,
+          0.04481388255953789,
+          0.06192171946167946,
+          0.06261271983385086
+        ],
+        "limited_by_minimum": false
+      },
+      {
+        "block": "bottleneck",
+        "before": 38,
+        "after": 22,
+        "threshold": 0.07,
+        "eligible_channels": 16,
+        "removed_channels": [
+          7,
+          28,
+          32,
+          17,
+          5,
+          20,
+          0,
+          34,
+          16,
+          1,
+          23,
+          18,
+          22,
+          26,
+          29,
+          35
+        ],
+        "removed_scores": [
+          0.0002848241711035371,
+          0.0006557546439580619,
+          0.001626902841962874,
+          0.002331814495846629,
+          0.002485457807779312,
+          0.0025818971917033195,
+          0.00266922265291214,
+          0.0036353361792862415,
+          0.0037260029930621386,
+          0.004479396156966686,
+          0.004925180226564407,
+          0.018826572224497795,
+          0.02061808481812477,
+          0.02576720155775547,
+          0.03553391620516777,
+          0.037202414125204086
+        ],
+        "limited_by_minimum": false
+      },
+      {
+        "block": "dec2",
+        "before": 27,
+        "after": 20,
+        "threshold": 0.07,
+        "eligible_channels": 7,
+        "removed_channels": [
+          14,
+          15,
+          0,
+          19,
+          6,
+          7,
+          13
+        ],
+        "removed_scores": [
+          0.0006216088077053428,
+          0.0010938309133052826,
+          0.00559542141854763,
+          0.00878714770078659,
+          0.009266648441553116,
+          0.009478297084569931,
+          0.055481959134340286
+        ],
+        "limited_by_minimum": false
+      }
+    ]
+  },
+  {
+    "epoch": 6,
+    "threshold": 0.07,
+    "scores_before_pruning": [
+      {
+        "block": "enc1",
+        "channels": 16,
+        "gamma_min": 0.4199483096599579,
+        "gamma_median": 0.7024621963500977,
+        "gamma_max": 1.134187936782837,
+        "gamma_mean": 0.7688042521476746,
+        "eligible_channels": 0
+      },
+      {
+        "block": "enc2",
+        "channels": 28,
+        "gamma_min": 0.00026618409901857376,
+        "gamma_median": 0.31395915150642395,
+        "gamma_max": 0.5942215323448181,
+        "gamma_mean": 0.3005821406841278,
+        "eligible_channels": 5
+      },
+      {
+        "block": "bottleneck",
+        "channels": 22,
+        "gamma_min": 7.374718552455306e-05,
+        "gamma_median": 0.17338871955871582,
+        "gamma_max": 0.5174203515052795,
+        "gamma_mean": 0.19722670316696167,
+        "eligible_channels": 6
+      },
+      {
+        "block": "dec2",
+        "channels": 20,
+        "gamma_min": 0.0010499892523512244,
+        "gamma_median": 0.1816670000553131,
+        "gamma_max": 0.6810682415962219,
+        "gamma_mean": 0.25585660338401794,
+        "eligible_channels": 3
+      },
+      {
+        "block": "dec1",
+        "channels": 16,
+        "gamma_min": 0.01609327271580696,
+        "gamma_median": 0.5848788619041443,
+        "gamma_max": 1.338027000427246,
+        "gamma_mean": 0.6857966780662537,
+        "eligible_channels": 1
+      }
+    ],
+    "removals": [
+      {
+        "block": "enc2",
+        "before": 28,
+        "after": 23,
+        "threshold": 0.07,
+        "eligible_channels": 5,
+        "removed_channels": [
+          0,
+          13,
+          19,
+          14,
+          26
+        ],
+        "removed_scores": [
+          0.00026618409901857376,
+          0.0004183551063761115,
+          0.0011026079300791025,
+          0.0018434624653309584,
+          0.062312327325344086
+        ],
+        "limited_by_minimum": false
+      },
+      {
+        "block": "bottleneck",
+        "before": 22,
+        "after": 16,
+        "threshold": 0.07,
+        "eligible_channels": 6,
+        "removed_channels": [
+          5,
+          9,
+          12,
+          7,
+          11,
+          10
+        ],
+        "removed_scores": [
+          7.374718552455306e-05,
+          0.00036319292848929763,
+          0.0013456490123644471,
+          0.01936970092356205,
+          0.04326922819018364,
+          0.0696210190653801
+        ],
+        "limited_by_minimum": false
+      },
+      {
+        "block": "dec2",
+        "before": 20,
+        "after": 17,
+        "threshold": 0.07,
+        "eligible_channels": 3,
+        "removed_channels": [
+          9,
+          6,
+          19
+        ],
+        "removed_scores": [
+          0.0010499892523512244,
+          0.04725077748298645,
+          0.053858574479818344
+        ],
+        "limited_by_minimum": false
+      },
+      {
+        "block": "dec1",
+        "before": 16,
+        "after": 15,
+        "threshold": 0.07,
+        "eligible_channels": 1,
+        "removed_channels": [
+          15
+        ],
+        "removed_scores": [
+          0.01609327271580696
+        ],
+        "limited_by_minimum": false
+      }
+    ]
+  },
+  {
+    "epoch": 9,
+    "threshold": 0.07,
+    "scores_before_pruning": [
+      {
+        "block": "enc1",
+        "channels": 16,
+        "gamma_min": 0.376970112323761,
+        "gamma_median": 0.6640358567237854,
+        "gamma_max": 1.1498850584030151,
+        "gamma_mean": 0.7380973100662231,
+        "eligible_channels": 0
+      },
+      {
+        "block": "enc2",
+        "channels": 23,
+        "gamma_min": 2.1165797079447657e-05,
+        "gamma_median": 0.33914661407470703,
+        "gamma_max": 0.5770660638809204,
+        "gamma_mean": 0.27577000856399536,
+        "eligible_channels": 8
+      },
+      {
+        "block": "bottleneck",
+        "channels": 16,
+        "gamma_min": 0.026028811931610107,
+        "gamma_median": 0.177599236369133,
+        "gamma_max": 0.44756612181663513,
+        "gamma_mean": 0.20339983701705933,
+        "eligible_channels": 3
+      },
+      {
+        "block": "dec2",
+        "channels": 17,
+        "gamma_min": 0.001713525503873825,
+        "gamma_median": 0.23764632642269135,
+        "gamma_max": 0.6612333655357361,
+        "gamma_mean": 0.22219081223011017,
+        "eligible_channels": 5
+      },
+      {
+        "block": "dec1",
+        "channels": 15,
+        "gamma_min": 0.08199592679738998,
+        "gamma_median": 0.6693025231361389,
+        "gamma_max": 1.2859793901443481,
+        "gamma_mean": 0.6844906210899353,
+        "eligible_channels": 0
+      }
+    ],
+    "removals": [
+      {
+        "block": "enc2",
+        "before": 23,
+        "after": 15,
+        "threshold": 0.07,
+        "eligible_channels": 8,
+        "removed_channels": [
+          3,
+          11,
+          10,
+          2,
+          6,
+          4,
+          16,
+          5
+        ],
+        "removed_scores": [
+          2.1165797079447657e-05,
+          2.223612682428211e-05,
+          0.00030226248782128096,
+          0.016155576333403587,
+          0.029034307226538658,
+          0.040822938084602356,
+          0.05656103044748306,
+          0.060056377202272415
+        ],
+        "limited_by_minimum": false
+      },
+      {
+        "block": "bottleneck",
+        "before": 16,
+        "after": 13,
+        "threshold": 0.07,
+        "eligible_channels": 3,
+        "removed_channels": [
+          15,
+          9,
+          8
+        ],
+        "removed_scores": [
+          0.026028811931610107,
+          0.04841075465083122,
+          0.06560441106557846
+        ],
+        "limited_by_minimum": false
+      },
+      {
+        "block": "dec2",
+        "before": 17,
+        "after": 12,
+        "threshold": 0.07,
+        "eligible_channels": 5,
+        "removed_channels": [
+          13,
+          9,
+          16,
+          2,
+          1
+        ],
+        "removed_scores": [
+          0.001713525503873825,
+          0.011807757429778576,
+          0.018978942185640335,
+          0.02602536417543888,
+          0.04913448914885521
+        ],
+        "limited_by_minimum": false
+      }
+    ]
+  },
+  {
+    "epoch": 13,
+    "threshold": 0.07,
+    "scores_before_pruning": [
+      {
+        "block": "enc1",
+        "channels": 16,
+        "gamma_min": 0.38011208176612854,
+        "gamma_median": 0.6375662088394165,
+        "gamma_max": 1.1426318883895874,
+        "gamma_mean": 0.7166469693183899,
+        "eligible_channels": 0
+      },
+      {
+        "block": "enc2",
+        "channels": 15,
+        "gamma_min": 0.16537663340568542,
+        "gamma_median": 0.3936595320701599,
+        "gamma_max": 0.5695458650588989,
+        "gamma_mean": 0.36711210012435913,
+        "eligible_channels": 0
+      },
+      {
+        "block": "bottleneck",
+        "channels": 13,
+        "gamma_min": 0.022397223860025406,
+        "gamma_median": 0.17520222067832947,
+        "gamma_max": 0.4108162522315979,
+        "gamma_mean": 0.20107854902744293,
+        "eligible_channels": 1
+      },
+      {
+        "block": "dec2",
+        "channels": 12,
+        "gamma_min": 0.04569069296121597,
+        "gamma_median": 0.24246490001678467,
+        "gamma_max": 0.6411333084106445,
+        "gamma_mean": 0.2738429605960846,
+        "eligible_channels": 1
+      },
+      {
+        "block": "dec1",
+        "channels": 15,
+        "gamma_min": 0.0001131556200562045,
+        "gamma_median": 0.6499618887901306,
+        "gamma_max": 1.2351409196853638,
+        "gamma_mean": 0.6566784977912903,
+        "eligible_channels": 1
+      }
+    ],
+    "removals": [
+      {
+        "block": "bottleneck",
+        "before": 13,
+        "after": 12,
+        "threshold": 0.07,
+        "eligible_channels": 1,
+        "removed_channels": [
+          8
+        ],
+        "removed_scores": [
+          0.022397223860025406
+        ],
+        "limited_by_minimum": false
+      },
+      {
+        "block": "dec2",
+        "before": 12,
+        "after": 11,
+        "threshold": 0.07,
+        "eligible_channels": 1,
+        "removed_channels": [
+          4
+        ],
+        "removed_scores": [
+          0.04569069296121597
+        ],
+        "limited_by_minimum": false
+      },
+      {
+        "block": "dec1",
+        "before": 15,
+        "after": 14,
+        "threshold": 0.07,
+        "eligible_channels": 1,
+        "removed_channels": [
+          11
+        ],
+        "removed_scores": [
+          0.0001131556200562045
+        ],
+        "limited_by_minimum": false
+      }
+    ]
+  },
+  {
+    "epoch": 18,
+    "threshold": 0.07,
+    "scores_before_pruning": [
+      {
+        "block": "enc1",
+        "channels": 16,
+        "gamma_min": 0.36315226554870605,
+        "gamma_median": 0.627596914768219,
+        "gamma_max": 1.1262022256851196,
+        "gamma_mean": 0.710083544254303,
+        "eligible_channels": 0
+      },
+      {
+        "block": "enc2",
+        "channels": 15,
+        "gamma_min": 0.12104808539152145,
+        "gamma_median": 0.37793752551078796,
+        "gamma_max": 0.5716547966003418,
+        "gamma_mean": 0.35401782393455505,
+        "eligible_channels": 0
+      },
+      {
+        "block": "bottleneck",
+        "channels": 12,
+        "gamma_min": 0.07210646569728851,
+        "gamma_median": 0.14848488569259644,
+        "gamma_max": 0.3908670246601105,
+        "gamma_mean": 0.20054258406162262,
+        "eligible_channels": 0
+      },
+      {
+        "block": "dec2",
+        "channels": 11,
+        "gamma_min": 0.11867201328277588,
+        "gamma_median": 0.23950470983982086,
+        "gamma_max": 0.6389095187187195,
+        "gamma_mean": 0.28113970160484314,
+        "eligible_channels": 0
+      },
+      {
+        "block": "dec1",
+        "channels": 14,
+        "gamma_min": 0.06412488222122192,
+        "gamma_median": 0.6432210206985474,
+        "gamma_max": 1.2137728929519653,
+        "gamma_mean": 0.6918906569480896,
+        "eligible_channels": 1
+      }
+    ],
+    "removals": [
+      {
+        "block": "dec1",
+        "before": 14,
+        "after": 13,
+        "threshold": 0.07,
+        "eligible_channels": 1,
+        "removed_channels": [
+          3
+        ],
+        "removed_scores": [
+          0.06412488222122192
+        ],
+        "limited_by_minimum": false
+      }
+    ]
+  }
+]

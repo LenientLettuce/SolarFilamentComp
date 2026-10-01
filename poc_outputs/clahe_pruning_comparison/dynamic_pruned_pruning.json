@@ -1,0 +1,94 @@
+[
+  {
+    "epoch": 2,
+    "block": "enc2",
+    "before": 16,
+    "after": 15,
+    "threshold": 0.08,
+    "eligible_channels": 1,
+    "removed_channels": [
+      4
+    ],
+    "removed_scores": [
+      0.07834209501743317
+    ],
+    "limited_by_minimum": false
+  },
+  {
+    "epoch": 2,
+    "block": "bottleneck",
+    "before": 32,
+    "after": 24,
+    "threshold": 0.08,
+    "eligible_channels": 8,
+    "removed_channels": [
+      1,
+      0,
+      20,
+      31,
+      17,
+      6,
+      3,
+      26
+    ],
+    "removed_scores": [
+      0.07048506289720535,
+      0.07631729543209076,
+      0.07640638947486877,
+      0.07647720724344254,
+      0.07696233689785004,
+      0.07863397896289825,
+      0.07883290201425552,
+      0.07901981472969055
+    ],
+    "limited_by_minimum": false
+  },
+  {
+    "epoch": 2,
+    "block": "dec2",
+    "before": 16,
+    "after": 7,
+    "threshold": 0.08,
+    "eligible_channels": 9,
+    "removed_channels": [
+      15,
+      7,
+      5,
+      9,
+      8,
+      0,
+      6,
+      3,
+      12
+    ],
+    "removed_scores": [
+      0.06977082043886185,
+      0.07102075964212418,
+      0.07253392785787582,
+      0.0730133205652237,
+      0.07359644025564194,
+      0.07423888891935349,
+      0.07642006874084473,
+      0.07882528752088547,
+      0.07951431721448898
+    ],
+    "limited_by_minimum": false
+  },
+  {
+    "epoch": 2,
+    "block": "dec1",
+    "before": 8,
+    "after": 6,
+    "threshold": 0.08,
+    "eligible_channels": 2,
+    "removed_channels": [
+      1,
+      4
+    ],
+    "removed_scores": [
+      0.07111769914627075,
+      0.0788021981716156
+    ],
+    "limited_by_minimum": false
+  }
+]

@@ -1,0 +1,14 @@
+{
+  "baseline": {
+    "source": "trained_this_run",
+    "training_epochs": 20,
+    "historical_training_seconds": null,
+    "checkpoint_path": "/home/mustafa/Mustafa/College Uni/Habib/Sem7/ADIP/SolarFilamentComp/poc_outputs/clahe_bn_sparsity_comparison/baseline_final.pt"
+  },
+  "dynamic_pruned": {
+    "source": "trained_this_run",
+    "training_epochs": 20,
+    "historical_training_seconds": null,
+    "checkpoint_path": "/home/mustafa/Mustafa/College Uni/Habib/Sem7/ADIP/SolarFilamentComp/poc_outputs/clahe_bn_sparsity_comparison/dynamic_pruned_final.pt"
+  }
+}
