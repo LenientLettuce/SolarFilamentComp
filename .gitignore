@@ -3,3 +3,5 @@ MAGFiLO_1.0_Kaggle_2026
 best_model.pth
 last_model.pth
 cache/
+runs/
+__pycache__/
