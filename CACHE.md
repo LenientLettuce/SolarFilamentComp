@@ -4,7 +4,7 @@
 single SQLite file. The database is both a manifest and a data store: each stable
 `sample_id` maps to one compressed image/mask tile and its source metadata.
 
-Build (or resume) the default 512-pixel cache:
+Build (or resume) the default 256-pixel cache:
 
 ```powershell
 python build_cache.py
@@ -15,7 +15,11 @@ The builder commits one source annotation record at a time. Rerunning it skips a
 complete record when its JPEG size and modification time still match; incomplete
 or changed records are rebuilt atomically.
 
-In `AnalyzeFilaments.ipynb`, keep the existing split creation and replace the
+`Pipeline.ipynb` builds the 256-pixel cache automatically and trains only on tiles
+with a positive annotation mask. Tile size is part of the cache signature, so
+older 512-pixel caches are kept separate and are never reused as 256-pixel tiles.
+
+In `old/AnalyzeFilaments.ipynb`, keep the existing split creation and replace the
 `all_tiles` construction plus `FilamentTileDataset` setup with:
 
 ```python
@@ -26,7 +30,7 @@ from filament_cache import (
 )
 
 annotation_path = file_path
-cache_path = default_cache_path("cache", annotation_path, tile_size=512)
+cache_path = default_cache_path("cache", annotation_path, tile_size=256)
 
 train_sample_ids = sample_ids_for_source_images(
     cache_path, train_ids, only_positive=True

@@ -9,6 +9,7 @@ does) puts the same pixels in both sets.
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections import defaultdict
 from pathlib import Path
@@ -24,6 +25,32 @@ TRAIN_IMAGES = DATASET_ROOT / "train" / "train_images"
 TEST_IMAGES = DATASET_ROOT / "test" / "test_images"
 SPLIT_PATH = PROJECT_ROOT / "splits" / "split_by_file.json"
 IMAGE_SIZE = 2048  # every GONG frame and every submission mask is 2048x2048
+TILE_SIZE = 256
+
+
+def data_fraction(value) -> float:
+    """Validate a run's fraction, including argparse input and notebook values."""
+    fraction = float(value)
+    if not 0 <= fraction <= 1:
+        raise ValueError("data fraction must be between 0 and 1 (inclusive)")
+    return fraction
+
+
+def fraction_subset(items, fraction=1.0, seed=42) -> list:
+    """Reproducible subset by file; round positive fractions up to whole files.
+
+    A fixed seed gives nested subsets as the fraction increases. Sorting before
+    sampling makes selection independent of input order. No split is modified.
+    """
+    fraction = data_fraction(fraction)
+    items = sorted(items)
+    count = math.ceil(len(items) * fraction)
+    if count == 0:
+        return []
+    if count == len(items):
+        return items
+    indices = np.random.default_rng(seed).permutation(len(items))[:count]
+    return [items[i] for i in sorted(indices)]
 
 
 def load_coco(path: str | Path = ANNOTATION_PATH) -> dict:

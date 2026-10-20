@@ -1,0 +1,137 @@
+"""CLAHE candidate selection from tests/Connected_Components_Comparison.ipynb.
+
+The intensity-aware flood fill is intentional: ordinary binary connected
+components would also connect neighbors with incompatible grayscale values.
+CLAHE is used only to choose tiles; the U-Net still receives raw grayscale.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import deque
+
+import cv2
+import numpy as np
+
+DEFAULT_COMPONENT_FILTER = {
+    "intensity_tolerance": 8,
+    "max_span": 300,
+    "top_percent": 3.0,
+    "clahe_clip_limit": 2.5,
+    "clahe_grid_size": (8, 8),
+    "local_background_sigma": 18.0,
+    "dark_response_percentile": 98.0,
+    "min_area_fraction": 2e-6,
+}
+
+
+def largest_solar_disk(gray: np.ndarray) -> np.ndarray:
+    """Largest Otsu foreground region, closed and eroded to exclude the limb."""
+    smooth = cv2.GaussianBlur(gray, (0, 0), sigmaX=5.0, sigmaY=5.0)
+    _, non_black = cv2.threshold(smooth, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    non_black = cv2.morphologyEx(
+        non_black, cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)),
+    )
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(non_black, connectivity=8)
+    if count <= 1:
+        return np.ones_like(gray, dtype=bool)
+    largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    disk = (labels == largest).astype(np.uint8)
+    radius = max(3, int(round(min(gray.shape) * 0.02)))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+    return cv2.erode(disk, kernel, iterations=1).astype(bool)
+
+
+def intensity_connected_labels(candidate: np.ndarray, gray: np.ndarray,
+                               intensity_tolerance: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """8-neighbor flood fill; return labels, areas and max(x span, y span).
+
+    Spans are coordinate differences (max - min), as in the comparison notebook,
+    rather than Euclidean lengths or inclusive bounding-box pixel counts.
+    """
+    height, width = gray.shape
+    candidate_flat = candidate.ravel().astype(bool)
+    gray_flat = gray.ravel()
+    visited = np.zeros(gray.size, dtype=bool)
+    labels_flat = np.zeros(gray.size, dtype=np.int32)
+    areas, spans = [], []
+    for seed in np.flatnonzero(candidate_flat):
+        if visited[seed]:
+            continue
+        label = len(areas) + 1
+        visited[seed] = True
+        labels_flat[seed] = label
+        queue = deque([int(seed)])
+        area = 0
+        left, right, top, bottom = width, -1, height, -1
+        while queue:
+            current = queue.popleft()
+            area += 1
+            row, col = divmod(current, width)
+            left, right = min(left, col), max(right, col)
+            top, bottom = min(top, row), max(bottom, row)
+            intensity = int(gray_flat[current])
+            for dr in (-1, 0, 1):
+                nr = row + dr
+                if not 0 <= nr < height:
+                    continue
+                for dc in (-1, 0, 1):
+                    nc = col + dc
+                    if (dr == 0 and dc == 0) or not 0 <= nc < width:
+                        continue
+                    neighbor = nr * width + nc
+                    if visited[neighbor] or not candidate_flat[neighbor]:
+                        continue
+                    if abs(int(gray_flat[neighbor]) - intensity) <= intensity_tolerance:
+                        visited[neighbor] = True
+                        labels_flat[neighbor] = label
+                        queue.append(neighbor)
+        areas.append(area)
+        spans.append(max(right - left, bottom - top))
+    return (labels_flat.reshape(gray.shape), np.asarray(areas, dtype=np.int64),
+            np.asarray(spans, dtype=np.int64))
+
+
+def largest_component_ids(areas, spans, minimum_area=8, max_span=300, top_percent=3.0):
+    """Largest ceil(3% * eligible count) by area, after area/span rejection."""
+    if max_span < 0 or not 0 < top_percent <= 100:
+        raise ValueError("max_span must be >= 0 and top_percent must be in (0, 100]")
+    areas, spans = np.asarray(areas), np.asarray(spans)
+    eligible = np.flatnonzero((areas >= minimum_area) & (spans <= max_span))
+    keep_count = int(math.ceil(len(eligible) * top_percent / 100.0))
+    order = np.argsort(-areas[eligible], kind="stable")
+    return (eligible[order[:keep_count]] + 1).astype(np.int32)
+
+
+def select_component_mask(image: np.ndarray, **overrides) -> np.ndarray:
+    """Pixels of the largest 3% of eligible components detected after CLAHE.
+
+    Components spanning more than 300 px along either axis are rejected before
+    ranking. An empty disk, response or eligible set produces an all-false mask.
+    """
+    config = {**DEFAULT_COMPONENT_FILTER, **overrides}
+    if image.ndim != 2 or image.dtype != np.uint8:
+        raise ValueError("component selection requires a 2-D uint8 grayscale image")
+    tolerance = config["intensity_tolerance"]
+    if not 0 <= tolerance <= 255:
+        raise ValueError("intensity_tolerance must be in [0, 255]")
+    gray = cv2.createCLAHE(
+        clipLimit=float(config["clahe_clip_limit"]),
+        tileGridSize=tuple(config["clahe_grid_size"]),
+    ).apply(image)
+    disk = largest_solar_disk(gray)
+    if not disk.any():
+        return np.zeros_like(image, dtype=bool)
+    sigma = float(config["local_background_sigma"])
+    background = cv2.GaussianBlur(gray, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    response = cv2.subtract(background, gray)
+    values = response[disk].reshape(-1, 1)
+    otsu, _ = cv2.threshold(values, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    threshold = max(float(otsu), float(np.percentile(values, config["dark_response_percentile"])))
+    # Unlike >= 0 alone, the response > 0 guard keeps a featureless image empty.
+    candidate = (response >= threshold) & (response > 0) & disk
+    labels, areas, spans = intensity_connected_labels(candidate, gray, int(tolerance))
+    minimum_area = max(8, int(round(gray.size * config["min_area_fraction"])))
+    keep_ids = largest_component_ids(areas, spans, minimum_area, config["max_span"], config["top_percent"])
+    return np.isin(labels, keep_ids)

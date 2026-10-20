@@ -1,19 +1,26 @@
-"""Self-tests for the parts that fail silently: RLE orientation, stitching, PQ, CSV format.
+"""Small synthetic checks: training, component selection, averaging, stitching, RLE/PQ/CSV.
 
     python -m pipeline.check
 """
 
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
+import cv2
 import numpy as np
 import torch
 import torch.nn as nn
+from PIL import Image
 
+from filament_cache import CachedFilamentTileDataset, default_cache_path, sample_ids_for_source_images
+from pipeline import data, evaluate, predict, train
+from pipeline.components import intensity_connected_labels, largest_component_ids, select_component_mask
 from pipeline.evaluate import encode, score
-from pipeline.predict import predict_probability, probability_to_instances
+from pipeline.predict import predict_probability, probability_to_instances, selected_tile_coords
 from pipeline.submission import counts_to_mask, mask_to_counts, validate_submission, write_submission
 
 
@@ -32,10 +39,238 @@ def check_rle_orientation():
 
 def check_stitching():
     rng = np.random.default_rng(0)
-    image = rng.integers(0, 256, (2048, 2048), dtype=np.uint8)
-    for stride in (512, 384, 256):
-        prob = predict_probability(Echo(), image, stride=stride)
+    # Non-multiple dimensions exercise the flush-to-border tiles as well.
+    image = rng.integers(0, 256, (531, 601), dtype=np.uint8)
+    for stride in (256, 192, 128):
+        prob = predict_probability(Echo(), image, stride=stride, candidate_mask=np.ones_like(image, dtype=bool))
         assert np.abs(prob - image / 255.0).max() < 1e-4, f"stitching broken at stride {stride}"
+
+
+def check_components():
+    candidate = np.zeros((380, 800), dtype=bool)
+    candidate[10, 10:312] = True       # x span 301: reject
+    candidate[20:322, 400] = True      # y span 301: reject
+    candidate[340, 10:311] = True      # x span exactly 300: keep
+    candidate[np.arange(20, 271), np.arange(500, 751)] = True  # diagonal: max span 250, not Euclidean
+    labels, areas, spans = intensity_connected_labels(candidate, np.full(candidate.shape, 100, np.uint8), 8)
+    keep = largest_component_ids(areas, spans, top_percent=100)
+    assert labels[10, 10] not in keep and labels[20, 400] not in keep
+    assert labels[340, 10] in keep and labels[20, 500] in keep
+    assert spans[labels[20, 500] - 1] == 250
+    # Top percentage is by eligible count after rejection, not by pixel area.
+    areas = np.arange(10, 110)
+    assert largest_component_ids(areas, np.zeros(100, dtype=int)).tolist() == [100, 99, 98]
+    spans = np.r_[np.zeros(33, dtype=int), np.full(67, 301)]
+    assert largest_component_ids(areas, spans).tolist() == [33]
+    assert largest_component_ids([], []).size == 0
+    labels, _, _ = intensity_connected_labels(np.ones((1, 3), bool), np.array([[100, 108, 117]], np.uint8), 8)
+    assert labels[0, 0] == labels[0, 1] != labels[0, 2]
+
+
+def check_selected_tiles_and_three_predictions():
+    class SpatialModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.seen = []
+
+        def forward(self, x):
+            assert not self.training
+            assert x.shape == (1, 1, 256, 256)
+            self.seen.append(x.clone())
+            ry = torch.linspace(0, 1, 256).view(1, 1, 256, 1)
+            rx = torch.linspace(0, 1, 256).view(1, 1, 1, 256)
+            return torch.logit(0.2 + 0.3 * x + 0.2 * rx + 0.1 * ry)
+
+    image = np.random.default_rng(1).integers(0, 256, (512, 512), dtype=np.uint8)
+    candidate = np.zeros_like(image, dtype=bool)
+    candidate[20:30, 270:280] = True
+    candidate[40:50, 300:310] = True  # same tile: no duplicate model inputs
+    assert selected_tile_coords(candidate) == [(0, 256)]
+    model = SpatialModel()
+    prob = predict_probability(model, image, candidate_mask=candidate)
+    assert len(model.seen) == 3
+    pixels = torch.tensor(image[:256, 256:], dtype=torch.float32)[None, None] / 255
+    assert torch.equal(model.seen[0], pixels)
+    assert torch.equal(model.seen[1], pixels.flip(-1))
+    assert torch.equal(model.seen[2], pixels.flip(-2))
+    reference = SpatialModel().eval()
+    expected = (reference(pixels).sigmoid()
+                + reference(pixels.flip(-1)).sigmoid().flip(-1)
+                + reference(pixels.flip(-2)).sigmoid().flip(-2)) / 3
+    assert np.allclose(prob[:256, 256:], expected[0, 0].numpy(), atol=1e-6)
+    assert not prob[256:, :].any() and not prob[:, :256].any()
+    assert np.isfinite(prob).all()
+    # A component straddling both grid lines selects all four tiles.
+    candidate[:] = False
+    candidate[255:257, 255:257] = True
+    assert len(selected_tile_coords(candidate)) == 4
+
+
+def check_empty_selection():
+    class NeverCalled(nn.Module):
+        def forward(self, x):
+            raise AssertionError("empty selection must skip the model")
+
+    for value in (0, 128):
+        prob = predict_probability(NeverCalled(), np.full((512, 512), value, np.uint8))
+        assert not prob.any() and np.isfinite(prob).all()
+
+
+def check_clahe_selection_and_submission():
+    # One synthetic native-size image; the fake model sees only selected 256 tiles.
+    image = np.zeros((2048, 2048), dtype=np.uint8)
+    cv2.circle(image, (1024, 1024), 900, 180, -1)
+    cv2.line(image, (900, 900), (980, 920), 30, 5)
+    candidate = select_component_mask(image)
+    coords = selected_tile_coords(candidate)
+    assert 0 < len(coords) < 64
+    prob = predict_probability(Echo(), image, candidate_mask=candidate)
+    expected = np.zeros_like(prob)
+    for y, x in coords:
+        expected[y:y + 256, x:x + 256] = image[y:y + 256, x:x + 256] / 255
+    assert np.allclose(prob, expected, atol=1e-5)
+    masks = probability_to_instances(prob, 0.5, min_area=8)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "submission.csv"
+        rows = write_submission({"dummy": [mask_to_counts(mask) for mask in masks]}, path)
+        assert rows > 0 and validate_submission(path, ["dummy"])["rows"] == rows
+
+
+def check_small_training():
+    """One optimizer step and one validation batch on two generated 512px images."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        images = root / "images"
+        images.mkdir()
+        coco = {"images": [], "annotations": []}
+        for i, name in enumerate(("train.png", "val.png"), start=1):
+            Image.fromarray(np.full((512, 512), 120, np.uint8)).save(images / name)
+            coco["images"].append({"id": i, "file_name": name, "height": 512, "width": 512})
+            coco["annotations"].append({"image_id": i, "segmentation": [[250, 20, 270, 20, 270, 35, 250, 35]]})
+        annotations = root / "annotations.json"
+        annotations.write_text(json.dumps(coco))
+        split = {"train": ["train.png"], "val": ["val.png"]}
+        with patch("torch.cuda.is_available", return_value=False), \
+             patch("torch.cuda.device_count", return_value=0), \
+             patch.multiple(train, ANNOTATION_PATH=annotations, TRAIN_IMAGES=images,
+                            load_coco=lambda: coco, load_or_make_split=lambda _: split):
+            best = train.main(["--out-dir", str(root / "run"), "--cache-dir", str(root / "cache"),
+                               "--epochs", "1", "--batch-size", "2", "--base-ch", "2", "--max-batches", "1"])
+        checkpoint = torch.load(best, map_location="cpu", weights_only=False)
+        assert checkpoint["tile_size"] == 256 and checkpoint["neg_ratio"] == 0
+        assert np.isfinite(checkpoint["val_dice"])
+        cache = default_cache_path(root / "cache", annotations, tile_size=256)
+        assert cache != default_cache_path(root / "cache", annotations, tile_size=512)
+        assert len(sample_ids_for_source_images(cache, [1])) == 4  # two empty tiles remain only in cache
+        ids = train.tile_sample_ids(cache, [1], 0, np.random.default_rng(0))
+        assert len(ids) == 2
+        dataset = CachedFilamentTileDataset(cache, ids)
+        try:
+            for tile, mask in dataset:
+                assert tile.shape == mask.shape == (1, 256, 256) and mask.any()
+        finally:
+            dataset.close()
+
+
+def check_data_fraction():
+    items = [f"image_{i:03d}.jpeg" for i in range(100)]
+    assert data.fraction_subset(items, 0) == []
+    assert data.fraction_subset(items, 1) == items
+    assert len(data.fraction_subset(items, 0.25)) == 25
+    assert len(data.fraction_subset(items, 0.0001)) == 1
+    assert data.fraction_subset([], 0.5) == []
+    assert data.fraction_subset(items, 0.25) == data.fraction_subset(items[::-1], 0.25)
+    assert set(data.fraction_subset(items, 0.25)) <= set(data.fraction_subset(items, 0.5))
+    assert data.fraction_subset(items, 0.25, 1) != data.fraction_subset(items, 0.25, 2)
+    for value in (-0.1, 1.1, float("nan"), float("inf")):
+        try:
+            data.data_fraction(value)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"invalid fraction accepted: {value}")
+    assert train.parse_args([]).max_val_tiles is None
+
+
+def check_zero_fraction():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(train, "load_coco", side_effect=AssertionError("zero run loaded annotations")):
+            assert train.main(["--data-fraction", "0", "--out-dir", str(root / "run"),
+                               "--cache-dir", str(root / "cache")]) is None
+        for module in (evaluate, predict):
+            with patch.object(module, "load_checkpoint", side_effect=AssertionError("zero run loaded checkpoint")):
+                module.main(["--data-fraction", "0", "--checkpoint", str(root / "absent.pth")])
+        assert list(root.iterdir()) == []
+
+
+def check_fraction_training_cache():
+    """Only selected images exist: touching the rest would fail immediately."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        images = root / "images"
+        images.mkdir()
+        split = {"train": ["train0.png", "train1.png"], "val": ["val0.png", "val1.png"]}
+        selected = {key: data.fraction_subset(files, 0.5, 17) for key, files in split.items()}
+        chosen = set(selected["train"] + selected["val"])
+        coco = {"images": [], "annotations": []}
+        for i, name in enumerate(split["train"] + split["val"], 1):
+            coco["images"].append({"id": i, "file_name": name, "height": 256, "width": 256})
+            coco["annotations"].append({"image_id": i, "segmentation": [[10, 10, 20, 10, 20, 20, 10, 20]]})
+            if name in chosen:
+                Image.fromarray(np.full((256, 256), 120, np.uint8)).save(images / name)
+        annotations = root / "annotations.json"
+        annotations.write_text(json.dumps(coco))
+        with patch("torch.cuda.is_available", return_value=False), \
+             patch("torch.cuda.device_count", return_value=0), \
+             patch.multiple(train, ANNOTATION_PATH=annotations, TRAIN_IMAGES=images,
+                            load_coco=lambda: coco, load_or_make_split=lambda _: split), \
+             patch.object(train, "run_epoch", return_value=(0.1, 0.2)):
+            best = train.main(["--out-dir", str(root / "run"), "--cache-dir", str(root / "cache"),
+                               "--epochs", "1", "--base-ch", "2", "--data-fraction", "0.5", "--seed", "17"])
+        checkpoint = torch.load(best, map_location="cpu", weights_only=False)
+        assert checkpoint["data_fraction"] == 0.5 and checkpoint["seed"] == 17
+        assert checkpoint["split"] == selected
+        cache = default_cache_path(root / "cache", annotations, tile_size=256)
+        for item in coco["images"]:
+            assert bool(sample_ids_for_source_images(cache, [item["id"]])) == (item["file_name"] in chosen)
+
+
+def check_saved_inference_settings():
+    """A one-image dummy validation sweep saves settings reused by submission."""
+    prob = np.zeros((2048, 2048), np.float32)
+    prob[100:110, 100:200] = 0.9
+    validation_files = [f"val{i}.jpeg" for i in range(4)]
+    selected_val = data.fraction_subset(validation_files, 0.25, 17)
+    gt = {selected_val[0]: [[encode(prob > 0.5)]]}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch("torch.cuda.is_available", return_value=False), \
+             patch.multiple(evaluate, load_checkpoint=lambda *_: (Echo(), {}), load_coco=lambda: {},
+                            load_or_make_split=lambda _: {"val": validation_files},
+                            ground_truth=lambda *_: gt, load_gray=lambda _: np.zeros_like(prob, np.uint8)), \
+             patch.object(evaluate, "predict_probability", return_value=prob) as validation_predict:
+            evaluate.main(["--checkpoint", str(root / "dummy.pth"), "--thresholds", "0.5",
+                           "--min-areas", "8", "--close-px", "0", "--stride", "128",
+                           "--data-fraction", "0.25", "--seed", "17"])
+        settings_path = root / "best_postprocess.json"
+        settings = json.loads(settings_path.read_text())
+        assert settings["val_pq"] == 1.0
+        assert settings["data_fraction"] == 0.25 and settings["seed"] == 17 and settings["val_files"] == 1
+        assert settings["tile_size"] == 256 and settings["tta"] is True
+        assert settings["component_filter"]["max_span"] == 300
+        assert validation_predict.call_args.kwargs == {"stride": 128, "tta": True}
+        test_paths = [Path(f"test{i}.jpeg") for i in range(10)]
+        with patch("torch.cuda.is_available", return_value=False), \
+             patch.multiple(predict, load_checkpoint=lambda *_: (Echo(), {}),
+                            list_images=lambda _: test_paths), \
+             patch.object(predict, "predict_counts", return_value={}) as submission_predict:
+            predict.main(["--checkpoint", str(root / "dummy.pth"), "--postprocess", str(settings_path),
+                          "--out", str(root / "submission.csv"), "--data-fraction", "0.2", "--seed", "17"])
+        arguments = submission_predict.call_args.args
+        assert arguments[1] == data.fraction_subset(test_paths, 0.2, 17)
+        assert arguments[4:6] == (128, True)
+        assert arguments[6] == settings["component_filter"]
 
 
 def check_instances():
@@ -71,6 +306,11 @@ def check_submission():
 
 
 if __name__ == "__main__":
-    for check in (check_rle_orientation, check_stitching, check_instances, check_pq, check_submission):
+    torch.set_num_threads(2)
+    for check in (check_rle_orientation, check_stitching, check_components,
+                  check_selected_tiles_and_three_predictions, check_empty_selection,
+                  check_clahe_selection_and_submission, check_small_training,
+                  check_data_fraction, check_zero_fraction, check_fraction_training_cache, check_saved_inference_settings,
+                  check_instances, check_pq, check_submission):
         check()
         print(f"ok  {check.__name__}")

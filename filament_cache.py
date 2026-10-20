@@ -30,7 +30,7 @@ except ImportError:  # Pillow keeps the cache builder usable in minimal environm
 
 
 CACHE_SCHEMA_VERSION = 1
-DEFAULT_TILE_SIZE = 512
+DEFAULT_TILE_SIZE = 256
 CODEC = "zlib-uint8-v1"
 RASTERIZER = "opencv-fillpoly-v1" if cv2 is not None else "pillow-polygon-v1"
 
@@ -186,11 +186,14 @@ def build_cache(
     cache_path: str | Path,
     tile_size: int = DEFAULT_TILE_SIZE,
     compression_level: int = 3,
+    source_image_ids: Iterable[str] | None = None,
 ) -> dict:
     """Sequentially build or resume a persistent tile cache.
 
     Each source record is committed atomically. Existing complete records whose
     source file size and modification time still match are skipped.
+    ``source_image_ids`` restricts decoding/building to the selected drawings.
+    Subsets share the same cache; later larger runs can fill in missing sources.
     """
     annotation_path = Path(annotation_path).resolve()
     images_dir = Path(images_dir).resolve()
@@ -239,6 +242,9 @@ def build_cache(
 
     try:
         image_records = sorted(coco.get("images", []), key=lambda item: (item["file_name"], str(item["id"])))
+        if source_image_ids is not None:
+            requested = {str(image_id) for image_id in source_image_ids}
+            image_records = [item for item in image_records if str(item["id"]) in requested]
         for image_info in image_records:
             source_image_id = str(image_info["id"])
             source_file = str(image_info["file_name"])

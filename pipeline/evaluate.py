@@ -15,7 +15,7 @@ and one-to-many / many-to-one counts. A predicted and a ground-truth segment are
 "related" when their intersection covers at least half of the smaller one (our
 definition until the organisers' is checked).
 
-    python -m pipeline.evaluate --checkpoint runs/unet32/best_model.pth
+    python -m pipeline.evaluate --checkpoint runs/unet32_tiles256/best_model.pth
 writes sweep.csv, best_postprocess.json and matched_ious.csv next to the checkpoint.
 """
 
@@ -31,11 +31,14 @@ import torch
 from pycocotools import mask as mask_utils
 from tqdm.auto import tqdm
 
+from pipeline.components import DEFAULT_COMPONENT_FILTER
 from pipeline.data import (
     IMAGE_SIZE,
     TRAIN_IMAGES,
     annotations_by_drawing,
     drawings_by_file,
+    data_fraction,
+    fraction_subset,
     load_coco,
     load_gray,
     load_or_make_split,
@@ -135,19 +138,28 @@ def main(argv=None):
     p.add_argument("--checkpoint", type=Path, required=True)
     p.add_argument("--out-dir", type=Path, help="defaults to the checkpoint's folder")
     p.add_argument("--max-files", type=int, help="evaluate on the first N validation files only")
+    p.add_argument("--data-fraction", type=data_fraction, default=1.0)
+    p.add_argument("--seed", type=int, default=42, help="file subset seed (match training)")
     p.add_argument("--thresholds", type=float, nargs="+", default=[0.3, 0.4, 0.5, 0.6, 0.7])
     p.add_argument("--min-areas", type=int, nargs="+", default=[25, 50, 100, 200, 400, 800])
     p.add_argument("--close-px", type=int, nargs="+", default=[0, 2])
     p.add_argument("--stride", type=int, default=TILE_SIZE)
-    p.add_argument("--tta", action="store_true")
+    p.add_argument("--tta", action=argparse.BooleanOptionalAction, default=True,
+                   help="average original, horizontal-flip and vertical-flip predictions (default: enabled)")
     args = p.parse_args(argv)
+    if args.data_fraction == 0:
+        print("Validation skipped: data fraction is 0.")
+        return
     out_dir = args.out_dir or args.checkpoint.parent
     out_dir.mkdir(parents=True, exist_ok=True)
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model, _ = load_checkpoint(args.checkpoint, device)
     coco = load_coco()
-    files = load_or_make_split(coco)["val"][: args.max_files]
+    files = fraction_subset(load_or_make_split(coco)["val"], args.data_fraction, args.seed)[: args.max_files]
+    if not files:
+        print("Validation skipped: no selected validation files.")
+        return
     gt = ground_truth(coco, files)
     prob_maps = {name: predict_probability(model, load_gray(TRAIN_IMAGES / name), device,
                                            stride=args.stride, tta=args.tta).astype(np.float16)
@@ -158,7 +170,9 @@ def main(argv=None):
     best = table.iloc[0]
     postprocess = {"threshold": float(best.threshold), "min_area": int(best.min_area),
                    "close_px": int(best.close_px), "val_pq": float(best.pq), "val_files": len(files),
-                   "stride": args.stride, "tta": args.tta}
+                   "stride": args.stride, "tta": args.tta, "tile_size": TILE_SIZE,
+                   "component_filter": dict(DEFAULT_COMPONENT_FILTER),
+                   "data_fraction": args.data_fraction, "seed": args.seed}
     (out_dir / "best_postprocess.json").write_text(json.dumps(postprocess, indent=2))
 
     preds = {name: [encode(m) for m in probability_to_instances(prob, postprocess["threshold"],

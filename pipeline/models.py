@@ -1,4 +1,4 @@
-"""U-Net and loss, copied unchanged from ``AnalyzeFilaments.ipynb`` (cells 19 and 24).
+"""U-Net and loss, copied unchanged from ``old/AnalyzeFilaments.ipynb`` (cells 19 and 24).
 
 Checkpoints use the notebook's ``save_checkpoint`` format, so files written by the
 notebook and by ``pipeline.train`` load the same way.

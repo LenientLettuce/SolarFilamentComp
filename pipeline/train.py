@@ -1,6 +1,6 @@
-"""Train the notebook U-Net on cached 512x512 tiles.
+"""Train the notebook U-Net on cached 256x256 tiles.
 
-Differences from ``AnalyzeFilaments.ipynb``, each fixing a problem found in review:
+Differences from ``old/AnalyzeFilaments.ipynb``, each fixing a problem found in review:
 
 * the split is by file name (``pipeline.data``), so validation files never appear in training;
 * by default only tiles that contain a filament are used: the model's job is "a filament
@@ -11,7 +11,7 @@ Differences from ``AnalyzeFilaments.ipynb``, each fixing a problem found in revi
 
 Training loop, loss, optimizer, AMP and checkpoint format follow the notebook.
 
-    python -m pipeline.train --epochs 10 --out-dir runs/unet32
+    python -m pipeline.train --epochs 10 --out-dir runs/unet32_tiles256
 """
 
 from __future__ import annotations
@@ -38,13 +38,14 @@ from pipeline.data import (
     ANNOTATION_PATH,
     PROJECT_ROOT,
     TRAIN_IMAGES,
+    TILE_SIZE,
+    data_fraction,
+    fraction_subset,
     image_ids_for_files,
     load_coco,
     load_or_make_split,
 )
 from pipeline.models import BCEDiceLoss, UNet
-
-TILE_SIZE = 512
 
 
 def tile_sample_ids(cache_path, image_ids, neg_ratio, rng, max_tiles=None) -> list[str]:
@@ -55,7 +56,7 @@ def tile_sample_ids(cache_path, image_ids, neg_ratio, rng, max_tiles=None) -> li
     n_neg = min(len(negatives), int(round(neg_ratio * len(positives))))
     chosen = positives + (rng.choice(negatives, size=n_neg, replace=False).tolist() if n_neg else [])
     rng.shuffle(chosen)
-    return chosen[:max_tiles] if max_tiles else chosen
+    return chosen[:max_tiles] if max_tiles is not None else chosen
 
 
 def flip_rotate(image, mask):
@@ -123,7 +124,7 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "runs" / "unet32")
+    p.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "runs" / "unet32_tiles256")
     p.add_argument("--cache-dir", type=Path, default=PROJECT_ROOT / "cache")
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--batch-size", type=int, default=16)
@@ -131,15 +132,20 @@ def parse_args(argv=None):
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--neg-ratio", type=float, default=0.0, help="empty tiles per positive tile (0 = filament tiles only)")
     p.add_argument("--max-train-tiles", type=int)
-    p.add_argument("--max-val-tiles", type=int, default=2000)
+    p.add_argument("--max-val-tiles", type=int, help="optional cap; defaults to all selected validation tiles")
     p.add_argument("--max-batches", type=int, help="cap batches per epoch (smoke tests)")
     p.add_argument("--num-workers", type=int, default=0)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--data-fraction", type=data_fraction, default=1.0,
+                   help="fraction of train/validation files to use, from 0 (skip) to 1 (all)")
     return p.parse_args(argv)
 
 
-def main(argv=None) -> Path:
+def main(argv=None) -> Path | None:
     args = parse_args(argv)
+    if args.data_fraction == 0:
+        print("Training skipped: data fraction is 0.")
+        return None
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -149,14 +155,21 @@ def main(argv=None) -> Path:
 
     coco = load_coco()
     split = load_or_make_split(coco)
+    split = {**split, **{key: fraction_subset(split[key], args.data_fraction, args.seed)
+                        for key in ("train", "val")}}
+    train_image_ids = image_ids_for_files(coco, split["train"])
+    val_image_ids = image_ids_for_files(coco, split["val"])
     cache_path = default_cache_path(args.cache_dir, ANNOTATION_PATH, TILE_SIZE)
-    print(json.dumps(build_cache(ANNOTATION_PATH, TRAIN_IMAGES, cache_path, tile_size=TILE_SIZE)), flush=True)
+    print(json.dumps(build_cache(ANNOTATION_PATH, TRAIN_IMAGES, cache_path, tile_size=TILE_SIZE,
+                                 source_image_ids=train_image_ids + val_image_ids)), flush=True)
 
-    train_ids = tile_sample_ids(cache_path, image_ids_for_files(coco, split["train"]),
+    train_ids = tile_sample_ids(cache_path, train_image_ids,
                                 args.neg_ratio, rng, args.max_train_tiles)
-    val_ids = tile_sample_ids(cache_path, image_ids_for_files(coco, split["val"]),
+    val_ids = tile_sample_ids(cache_path, val_image_ids,
                               args.neg_ratio, rng, args.max_val_tiles)
     print(f"device={device} train tiles={len(train_ids)} val tiles={len(val_ids)}", flush=True)
+    if not train_ids or not val_ids:
+        raise ValueError("Selected data contains no positive training or validation tiles; increase --data-fraction.")
 
     loader_kwargs = dict(batch_size=args.batch_size, num_workers=args.num_workers,
                          pin_memory=device.type == "cuda", persistent_workers=args.num_workers > 0)
@@ -172,7 +185,8 @@ def main(argv=None) -> Path:
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     scaler = torch.amp.GradScaler(device.type, enabled=device.type == "cuda")
 
-    meta = {"split": split, "neg_ratio": args.neg_ratio, "cache_path": str(cache_path)}
+    meta = {"split": split, "neg_ratio": args.neg_ratio, "cache_path": str(cache_path),
+            "data_fraction": args.data_fraction, "seed": args.seed}
     best_path, last_path = args.out_dir / "best_model.pth", args.out_dir / "last_model.pth"
     history, best_dice = [], -1.0
     for epoch in range(1, args.epochs + 1):

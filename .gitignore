@@ -5,3 +5,9 @@ last_model.pth
 cache/
 runs/
 __pycache__/
+.ipynb_checkpoints/
+
+# Regenerated experiment figures, arrays, and checkpoints (kept locally).
+/tests/poc_outputs/
+/tests/connected_components_graphs/
+/submission.csv
