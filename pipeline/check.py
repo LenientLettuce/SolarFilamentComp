@@ -6,13 +6,16 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import cv2
 import numpy as np
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 from PIL import Image
 
@@ -20,6 +23,7 @@ from filament_cache import CachedFilamentTileDataset, default_cache_path, sample
 from pipeline import data, evaluate, predict, train
 from pipeline.components import intensity_connected_labels, largest_component_ids, select_component_mask
 from pipeline.evaluate import encode, score
+from pipeline.models import BCEDiceLoss, UNet, load_checkpoint
 from pipeline.predict import predict_probability, probability_to_instances, selected_tile_coords
 from pipeline.submission import counts_to_mask, mask_to_counts, validate_submission, write_submission
 
@@ -138,6 +142,13 @@ def check_clahe_selection_and_submission():
 
 def check_small_training():
     """One optimizer step and one validation batch on two generated 512px images."""
+    opened = []
+
+    def make_dataset(*args, **kwargs):
+        dataset = CachedFilamentTileDataset(*args, **kwargs)
+        opened.append(dataset)  # keep readers alive to verify explicit cleanup
+        return dataset
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         images = root / "images"
@@ -152,6 +163,7 @@ def check_small_training():
         split = {"train": ["train.png"], "val": ["val.png"]}
         with patch("torch.cuda.is_available", return_value=False), \
              patch("torch.cuda.device_count", return_value=0), \
+             patch.object(train, "CachedFilamentTileDataset", side_effect=make_dataset), \
              patch.multiple(train, ANNOTATION_PATH=annotations, TRAIN_IMAGES=images,
                             load_coco=lambda: coco, load_or_make_split=lambda _: split):
             best = train.main(["--out-dir", str(root / "run"), "--cache-dir", str(root / "cache"),
@@ -159,6 +171,7 @@ def check_small_training():
         checkpoint = torch.load(best, map_location="cpu", weights_only=False)
         assert checkpoint["tile_size"] == 256 and checkpoint["neg_ratio"] == 0
         assert np.isfinite(checkpoint["val_dice"])
+        assert len(opened) == 2 and all(dataset._connection is None for dataset in opened)
         cache = default_cache_path(root / "cache", annotations, tile_size=256)
         assert cache != default_cache_path(root / "cache", annotations, tile_size=512)
         assert len(sample_ids_for_source_images(cache, [1])) == 4  # two empty tiles remain only in cache
@@ -192,12 +205,171 @@ def check_data_fraction():
     assert train.parse_args([]).max_val_tiles is None
 
 
+def check_compiled_checkpoint():
+    """Compiled training updates real weights; wrapped saves load in eager inference."""
+    torch.manual_seed(42)
+    raw = UNet(base_ch=2).to(memory_format=torch.channels_last)
+    before = raw.final_conv.weight.detach().clone()
+    # The eager backend exercises graph capture and the actual compilation
+    # wrapper on CPU without requiring a GPU compiler in the synthetic checks.
+    compiled = torch.compile(raw, backend="eager")
+    images = torch.rand(2, 1, 32, 32)
+    masks = (images > 0.5).float()
+    optimizer = torch.optim.Adam(raw.parameters(), lr=1e-3)
+    scaler = torch.amp.GradScaler("cpu", enabled=False)
+    loss, _ = train.run_epoch(compiled, [(images, masks)], BCEDiceLoss(),
+                              torch.device("cpu"), optimizer, scaler)
+    assert np.isfinite(loss) and not torch.equal(before, raw.final_conv.weight)
+    raw.eval()
+    with torch.no_grad():
+        expected = raw(images)
+    with patch("torch.cuda.is_available", return_value=False):
+        parallel = nn.DataParallel(compiled)
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, wrapped in (("compiled", compiled), ("parallel_compiled", parallel)):
+            path = Path(tmp) / f"{name}.pth"
+            train.save_checkpoint(path, wrapped, 1, 2, extra={"compiled": True, "fused_adam": False})
+            # Inference must not invoke the compiler when reading these weights.
+            with patch("torch.compile", side_effect=AssertionError("checkpoint load compiled a model")):
+                restored, checkpoint = load_checkpoint(path)
+            assert checkpoint["compiled"] is True
+            assert not any(k.startswith(("_orig_mod.", "module.")) for k in checkpoint["model_state_dict"])
+            with torch.no_grad():
+                torch.testing.assert_close(restored(images), expected)
+
+
+def check_optimization_requirements():
+    """Unsupported requests fail with instructions before any data is processed."""
+    eager = train.parse_args([])
+    assert not eager.compile and not eager.fused_adam
+    compiled = train.parse_args(["--compile", "--fused-adam", "--compile-mode", "default"])
+    assert compiled.compile and compiled.fused_adam
+    with patch.dict("sys.modules", {"triton": None}):
+        try:
+            train.check_optimization_support(compiled, torch.device("cuda"))
+        except RuntimeError as exc:
+            assert "Triton" in str(exc) and "--no-compile" in str(exc)
+        else:
+            raise AssertionError("missing Triton was not detected")
+    try:
+        train.check_optimization_support(compiled, torch.device("cpu"))
+    except RuntimeError as exc:
+        assert "--no-fused-adam" in str(exc)
+    else:
+        raise AssertionError("unsupported CPU fused-Adam request was accepted")
+
+
+def check_ddp_training():
+    """Two real worker processes train and save one ordinary inference checkpoint."""
+    with tempfile.TemporaryDirectory(prefix="solar_ddp_check_") as tmp:
+        root = Path(tmp)
+        images = root / "train" / "train_images"
+        images.mkdir(parents=True)
+        coco = {"images": [], "annotations": []}
+        split = {"train": [], "val": []}
+        for i in range(8):
+            name = f"{i}.png"
+            Image.fromarray(np.full((256, 256), 120 + i, np.uint8)).save(images / name)
+            coco["images"].append(dict(id=i, file_name=name, width=256, height=256))
+            coco["annotations"].append(dict(image_id=i, segmentation=[[10, 10, 40, 10, 40, 20, 10, 20]]))
+            split["train" if i < 5 else "val"].append(name)
+        (root / "train" / "MAGFiLO_1.0_Annotations_kaggle2026_train.json").write_text(json.dumps(coco))
+        split_path = root / "split.json"
+        split_path.write_text(json.dumps(split))
+        with patch.dict(os.environ, {"FILAMENT_DATA_ROOT": str(root), "CUDA_VISIBLE_DEVICES": "-1"}), \
+             patch("torch.cuda.is_available", return_value=False):
+            best = train.launch_training([
+                "--ddp", "--ddp-backend", "gloo", "--out-dir", str(root / "run"),
+                "--cache-dir", str(root / "cache"), "--split-path", str(split_path),
+                "--epochs", "2", "--batch-size", "4", "--base-ch", "2",
+            ], processes=2)
+        assert best.is_file()
+        restored, checkpoint = load_checkpoint(root / "run" / "last_model.pth")
+        assert checkpoint["ddp"] and checkpoint["world_size"] == 2 and checkpoint["ddp_backend"] == "gloo"
+        assert checkpoint["sampler_padding"] == 1 and checkpoint["epoch"] == 2
+        assert not any(k.startswith(("module.", "_orig_mod.")) for k in checkpoint["model_state_dict"])
+        assert len((root / "run" / "training_history.csv").read_text().splitlines()) == 3
+        assert '"built_sources": 8' in (root / "run" / "ddp_rank0.log").read_text()
+        assert '"built_sources"' not in (root / "run" / "ddp_rank1.log").read_text()
+        ids = train.tile_sample_ids(checkpoint["cache_path"], ["5", "6", "7"], 0, np.random.default_rng(42))
+        dataset = CachedFilamentTileDataset(checkpoint["cache_path"], ids)
+        try:
+            _, dice = train.run_epoch(restored, torch.utils.data.DataLoader(dataset, batch_size=4),
+                                       BCEDiceLoss(), torch.device("cpu"))
+            assert abs(dice - checkpoint["val_dice"]) < 1e-6
+        finally:
+            dataset.close()
+
+
+def _compiled_ddp_worker(rank, store, output):
+    """Spawn target: graph capture must preserve DDP's gradient synchronization."""
+    torch.set_num_threads(1)
+    dist.init_process_group("gloo", init_method="file:///" + Path(store).resolve().as_posix().lstrip("/"),
+                            rank=rank, world_size=2, timeout=timedelta(seconds=60))
+    try:
+        torch.manual_seed(42)
+        raw = UNet(base_ch=2)
+        model = torch.compile(nn.parallel.DistributedDataParallel(raw), backend="eager")
+        optimizer = torch.optim.Adam(raw.parameters(), lr=1e-3)
+        scaler = torch.amp.GradScaler("cpu", enabled=False)
+        torch.manual_seed(123 + rank)
+        images = torch.rand(2, 1, 32, 32)
+        masks = (images > 0.5).float()
+        for _ in range(2):
+            loss, _ = train.run_epoch(model, [(images, masks)], BCEDiceLoss(), torch.device("cpu"),
+                                      optimizer, scaler, distributed=True, progress=False)
+            assert np.isfinite(loss)
+        weights = torch.cat([p.detach().flatten() for p in raw.parameters()])
+        gathered = [torch.empty_like(weights) for _ in range(2)]
+        dist.all_gather(gathered, weights)
+        torch.testing.assert_close(gathered[0], gathered[1], rtol=0, atol=0)
+        if rank == 0:
+            train.save_checkpoint(output, model, 2, 2, extra={"ddp": True, "compiled": True})
+    finally:
+        dist.destroy_process_group()
+
+
+def check_compiled_ddp():
+    with tempfile.TemporaryDirectory(prefix="solar_compiled_ddp_") as tmp:
+        output = Path(tmp) / "model.pth"
+        torch.multiprocessing.spawn(_compiled_ddp_worker,
+                                     args=(str(Path(tmp) / "store"), str(output)), nprocs=2, join=True)
+        _, checkpoint = load_checkpoint(output)
+        assert checkpoint["compiled"] and checkpoint["ddp"]
+
+
+def check_ddp_worker_failure():
+    """A bad rank must stop its waiting peer rather than leave a hanging job."""
+    workers = []
+    popen = train.subprocess.Popen
+
+    def start_worker(command, **kwargs):
+        command = list(command)
+        if kwargs["env"]["RANK"] == "1":
+            command[command.index("--batch-size") + 1] = "3"  # invalid for world size two
+        worker = popen(command, **kwargs)
+        workers.append(worker)
+        return worker
+
+    with tempfile.TemporaryDirectory(prefix="solar_ddp_failure_") as tmp:
+        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "-1"}), \
+             patch("torch.cuda.is_available", return_value=False), \
+             patch.object(train.subprocess, "Popen", side_effect=start_worker):
+            try:
+                train.launch_training(["--ddp", "--batch-size", "4", "--out-dir", tmp], processes=2)
+            except RuntimeError as exc:
+                assert "rank 1" in str(exc) and "divisible" in str(exc)
+            else:
+                raise AssertionError("worker failure was ignored")
+        assert len(workers) == 2 and all(worker.poll() is not None for worker in workers)
+
+
 def check_zero_fraction():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with patch.object(train, "load_coco", side_effect=AssertionError("zero run loaded annotations")):
             assert train.main(["--data-fraction", "0", "--out-dir", str(root / "run"),
-                               "--cache-dir", str(root / "cache")]) is None
+                               "--cache-dir", str(root / "cache"), "--compile", "--fused-adam", "--ddp"]) is None
         for module in (evaluate, predict):
             with patch.object(module, "load_checkpoint", side_effect=AssertionError("zero run loaded checkpoint")):
                 module.main(["--data-fraction", "0", "--checkpoint", str(root / "absent.pth")])
@@ -310,6 +482,8 @@ if __name__ == "__main__":
     for check in (check_rle_orientation, check_stitching, check_components,
                   check_selected_tiles_and_three_predictions, check_empty_selection,
                   check_clahe_selection_and_submission, check_small_training,
+                  check_compiled_checkpoint, check_optimization_requirements,
+                  check_ddp_training, check_compiled_ddp, check_ddp_worker_failure,
                   check_data_fraction, check_zero_fraction, check_fraction_training_cache, check_saved_inference_settings,
                   check_instances, check_pq, check_submission):
         check()

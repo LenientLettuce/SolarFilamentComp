@@ -1,0 +1,3 @@
+model,parameters,setup_seconds,training_seconds,epochs_recorded,completed_epochs,best_epoch,selected_val_dice,optimizer_batch_size,microbatch_size,precision,peak_allocated_gib_per_gpu
+standard_unet,1811489,0.03367579999030568,727.7825045999925,20,20,16,0.6145111177874655,16,,FP16 AMP,5.174211025238037
+unet3plus,107577,0.07485830000950955,774.4287261999998,20,20,18,0.6192513412355914,16,,FP16 AMP,5.907541751861572

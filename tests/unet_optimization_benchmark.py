@@ -30,7 +30,7 @@ def main():
     world = int(os.environ.get('WORLD_SIZE', 1)) if distributed else 1
     assert torch.cuda.is_available(), 'A CUDA GPU is required.'
     gpu_count = cfg['gpu_count']
-    assert gpu_count >= 2, 'This comparison requires at least two GPUs.'
+    assert gpu_count >= 1, 'This comparison requires at least one GPU.'
     assert torch.cuda.device_count() >= gpu_count, 'Not enough visible GPUs.'
     assert not distributed or world == gpu_count
     assert cfg['batch_size'] % gpu_count == 0, 'Global batch size must divide evenly across GPUs.'
@@ -95,7 +95,8 @@ def main():
         else:
             if compiled:
                 model = torch.compile(model, mode=cfg['compile_mode'])
-            model = nn.DataParallel(model, device_ids=list(range(gpu_count)))
+            if gpu_count > 1:
+                model = nn.DataParallel(model, device_ids=list(range(gpu_count)))
         model.train()
         criterion = BCEDiceLoss()
         scaler = torch.amp.GradScaler('cuda')
