@@ -23,7 +23,9 @@ DATASET_ROOT = Path(os.environ.get("FILAMENT_DATA_ROOT", PROJECT_ROOT / "MAGFiLO
 ANNOTATION_PATH = DATASET_ROOT / "train" / "MAGFiLO_1.0_Annotations_kaggle2026_train.json"
 TRAIN_IMAGES = DATASET_ROOT / "train" / "train_images"
 TEST_IMAGES = DATASET_ROOT / "test" / "test_images"
-SPLIT_PATH = PROJECT_ROOT / "splits" / "split_by_file.json"
+OUTPUT_ROOT = Path(os.environ.get("FILAMENT_OUTPUT_ROOT", PROJECT_ROOT))
+CACHE_DIR = Path(os.environ.get("FILAMENT_CACHE_DIR", OUTPUT_ROOT / "cache"))
+SPLIT_PATH = Path(os.environ.get("FILAMENT_SPLIT_PATH", OUTPUT_ROOT / "splits" / "split_by_file.json"))
 IMAGE_SIZE = 2048  # every GONG frame and every submission mask is 2048x2048
 TILE_SIZE = 256
 

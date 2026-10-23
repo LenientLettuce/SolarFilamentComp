@@ -19,7 +19,7 @@ import torch.distributed as dist
 import torch.nn as nn
 from PIL import Image
 
-from filament_cache import CachedFilamentTileDataset, default_cache_path, sample_ids_for_source_images
+from pipeline.cache import CachedFilamentTileDataset, default_cache_path, sample_ids_for_source_images
 from pipeline import data, evaluate, predict, train
 from pipeline.components import intensity_connected_labels, largest_component_ids, select_component_mask
 from pipeline.evaluate import encode, score
@@ -63,7 +63,7 @@ def check_components():
     assert spans[labels[20, 500] - 1] == 250
     # Top percentage is by eligible count after rejection, not by pixel area.
     areas = np.arange(10, 110)
-    assert largest_component_ids(areas, np.zeros(100, dtype=int)).tolist() == [100, 99, 98]
+    assert largest_component_ids(areas, np.zeros(100, dtype=int)).tolist() == [100, 99]
     spans = np.r_[np.zeros(33, dtype=int), np.full(67, 301)]
     assert largest_component_ids(areas, spans).tolist() == [33]
     assert largest_component_ids([], []).size == 0
@@ -397,7 +397,9 @@ def check_fraction_training_cache():
              patch("torch.cuda.device_count", return_value=0), \
              patch.multiple(train, ANNOTATION_PATH=annotations, TRAIN_IMAGES=images,
                             load_coco=lambda: coco, load_or_make_split=lambda _: split), \
-             patch.object(train, "run_epoch", return_value=(0.1, 0.2)):
+             patch.object(train, "run_epoch", return_value=dict(loss=0.1, dice=0.2, iou=1/9,
+                                                              precision=0.3, recall=0.4, false_positive_rate=0.1,
+                                                              time_budget_reached=False)):
             best = train.main(["--out-dir", str(root / "run"), "--cache-dir", str(root / "cache"),
                                "--epochs", "1", "--base-ch", "2", "--data-fraction", "0.5", "--seed", "17"])
         checkpoint = torch.load(best, map_location="cpu", weights_only=False)
@@ -421,7 +423,8 @@ def check_saved_inference_settings():
              patch.multiple(evaluate, load_checkpoint=lambda *_: (Echo(), {}), load_coco=lambda: {},
                             load_or_make_split=lambda _: {"val": validation_files},
                             ground_truth=lambda *_: gt, load_gray=lambda _: np.zeros_like(prob, np.uint8)), \
-             patch.object(evaluate, "predict_probability", return_value=prob) as validation_predict:
+             patch.object(evaluate, "predict_probability", return_value=prob) as validation_predict, \
+             patch("pipeline.report.load_gray", return_value=np.zeros_like(prob, np.uint8)):
             evaluate.main(["--checkpoint", str(root / "dummy.pth"), "--thresholds", "0.5",
                            "--min-areas", "8", "--close-px", "0", "--stride", "128",
                            "--data-fraction", "0.25", "--seed", "17"])
@@ -431,7 +434,9 @@ def check_saved_inference_settings():
         assert settings["data_fraction"] == 0.25 and settings["seed"] == 17 and settings["val_files"] == 1
         assert settings["tile_size"] == 256 and settings["tta"] is True
         assert settings["component_filter"]["max_span"] == 300
-        assert validation_predict.call_args.kwargs == {"stride": 128, "tta": True}
+        assert validation_predict.call_args.kwargs["stride"] == 128
+        assert validation_predict.call_args.kwargs["tta"] is True
+        assert not validation_predict.call_args.kwargs["candidate_mask"].any()
         test_paths = [Path(f"test{i}.jpeg") for i in range(10)]
         with patch("torch.cuda.is_available", return_value=False), \
              patch.multiple(predict, load_checkpoint=lambda *_: (Echo(), {}),

@@ -6,7 +6,7 @@ Differences from ``old/AnalyzeFilaments.ipynb``, each fixing a problem found in 
 * by default only tiles that contain a filament are used: the model's job is "a filament
   is here, outline it". ``--neg-ratio N`` adds N empty tiles per filament tile, if the
   validation PQ shows too many false filaments on empty disk;
-* tiles come from the persistent cache (``filament_cache.py``), one sample per annotator drawing;
+* tiles come from the persistent cache (``pipeline/cache.py``), one sample per annotator drawing;
 * random flips and 90-degree rotations (the metric ignores chirality, so mirroring is safe).
 
 UNet3Plus uses the comparison notebook's per-tile BCE/Dice and deep supervision.
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import signal
 import subprocess
@@ -43,7 +44,7 @@ from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from tqdm.auto import tqdm
 
-from filament_cache import (
+from pipeline.cache import (
     CachedFilamentTileDataset,
     build_cache,
     default_cache_path,
@@ -52,6 +53,8 @@ from filament_cache import (
 from pipeline.data import (
     ANNOTATION_PATH,
     PROJECT_ROOT,
+    OUTPUT_ROOT,
+    CACHE_DIR,
     TRAIN_IMAGES,
     TILE_SIZE,
     data_fraction,
@@ -61,6 +64,7 @@ from pipeline.data import (
     load_or_make_split,
 )
 from pipeline.models import BCEDiceLoss, UNet3Plus, UNet3PlusLoss, build_model
+from pipeline.metrics import metrics_from_counts
 
 
 def tile_sample_ids(cache_path, image_ids, neg_ratio, rng, max_tiles=None) -> list[str]:
@@ -84,7 +88,7 @@ def flip_rotate(image, mask):
 
 def dice_coefficient(logits, targets, threshold=0.5, smooth=1e-7):
     # From the notebook (cell 12); computed in float32 outside autocast.
-    preds = (torch.sigmoid(logits.float()) > threshold).float().view(-1)
+    preds = (torch.sigmoid(logits.float()) >= threshold).float().view(-1)
     targets = targets.float().view(-1)
     intersection = (preds * targets).sum()
     return ((2. * intersection + smooth) / (preds.sum() + targets.sum() + smooth)).item()
@@ -119,18 +123,34 @@ def save_checkpoint(path, model, epoch, base_ch, val_dice=None, extra=None):
 
 
 def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max_batches=None, desc="",
-              distributed=False, progress=True):
-    """One pass over ``loader``; trains when ``optimizer`` is given. Returns (mean loss, mean tile Dice)."""
+              distributed=False, progress=True, return_metrics=False, deadline=None, ensure_batch=False):
+    """Train/evaluate, measuring every tile's Dice/IoU and pooled pixel counts.
+
+    The default (loss, mean tile Dice) return remains compatible with callers.
+    ``return_metrics=True`` includes IoU, precision, recall and FPR as well.
+    """
     training = optimizer is not None
     model.train(training)
     use_amp = device.type == "cuda"
-    total_loss = total_dice = seen = 0.0
+    # loss, tile Dice sum, tile IoU sum, TP, FP, FN, TN, tiles
+    totals = torch.zeros(8, dtype=torch.float64, device=device)
     n_batches = min(len(loader), max_batches) if max_batches else len(loader)
+    processed_batches = 0
+    budget_expired = False
     with torch.set_grad_enabled(training):
-        for batch_idx, (imgs, masks) in enumerate(tqdm(loader, total=n_batches, desc=desc, mininterval=5,
-                                                     disable=not progress), 1):
+        bar = tqdm(loader, total=n_batches, desc=desc, mininterval=5, disable=not progress)
+        for batch_idx, (imgs, masks) in enumerate(bar, 1):
             if batch_idx > n_batches:
                 break
+            if training and deadline is not None and not (ensure_batch and batch_idx == 1):
+                # Any worker can expire the shared soft budget. Every rank takes
+                # the same branch before entering DDP forward/backward collectives.
+                stop = torch.tensor(int(time.monotonic() >= deadline), device=device)
+                if distributed:
+                    dist.all_reduce(stop, op=dist.ReduceOp.MAX)
+                if stop.item():
+                    budget_expired = True
+                    break
             imgs = imgs.to(device, non_blocking=True).contiguous(memory_format=torch.channels_last)
             masks = masks.to(device, non_blocking=True)
             if hasattr(model, "_orig_mod") and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
@@ -145,25 +165,48 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
                 scaler.scale(loss).backward()
                 scaler.step(optimizer)
                 scaler.update()
-            bs = imgs.size(0)
-            seen += bs
-            total_loss += loss.item() * bs
-            if not training:
-                total_dice += dice_coefficient(logits, masks) * bs
+            with torch.no_grad():
+                pred = logits.detach().float().sigmoid() >= 0.5
+                target = masks > 0.5
+                dims = tuple(range(1, pred.ndim))
+                tp = (pred & target).sum(dims).double()
+                fp = (pred & ~target).sum(dims).double()
+                fn = (~pred & target).sum(dims).double()
+                tn = (~pred & ~target).sum(dims).double()
+                union = tp + fp + fn
+                denom = 2 * tp + fp + fn
+                dice = torch.where(denom > 0, 2 * tp / denom.clamp_min(1), 1.0)
+                iou = torch.where(union > 0, tp / union.clamp_min(1), 1.0)
+                bs = imgs.size(0)
+                totals += torch.stack([loss.detach().double() * bs, dice.sum(), iou.sum(),
+                                       tp.sum(), fp.sum(), fn.sum(), tn.sum(), tp.new_tensor(bs)])
+                bar.set_postfix(Dice=f"{(totals[1] / totals[7]).item():.4f}",
+                                IoU=f"{(totals[2] / totals[7]).item():.4f}", refresh=False)
+                processed_batches += 1
     if distributed:
         metric_device = device if dist.get_backend() == "nccl" else torch.device("cpu")
-        totals = torch.tensor([total_loss, total_dice, seen], dtype=torch.float64, device=metric_device)
+        totals = totals.to(metric_device)
         dist.all_reduce(totals)
-        total_loss, total_dice, seen = totals.tolist()
-    return total_loss / max(seen, 1), total_dice / max(seen, 1)
+    total_loss, total_dice, total_iou, tp, fp, fn, tn, seen = totals.tolist()
+    if not seen:
+        if training and deadline is not None:
+            return None
+        raise ValueError("No tiles were processed in this epoch.")
+    metrics = metrics_from_counts(tp, fp, fn, tn)
+    metrics.update(global_dice=metrics["dice"], global_iou=metrics["iou"],
+                   loss=total_loss / seen, dice=total_dice / seen, iou=total_iou / seen, tiles=int(seen),
+                   completed_epoch=processed_batches == len(loader), time_budget_reached=budget_expired)
+    return metrics if return_metrics else (metrics["loss"], metrics["dice"])
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "runs" / "unet3plus4_cat4_levels5_ds_tiles256")
-    p.add_argument("--cache-dir", type=Path, default=PROJECT_ROOT / "cache")
+    p.add_argument("--out-dir", type=Path, default=OUTPUT_ROOT / "runs" / "unet3plus4_cat4_levels5_ds_tiles256")
+    p.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
     p.add_argument("--split-path", type=Path, help="optional saved file split; defaults to the repository split")
     p.add_argument("--epochs", type=int, default=10)
+    p.add_argument("--max-training-minutes", type=float, default=None,
+                   help="soft runtime budget excluding cache preparation; finish batch, validate and save before stopping")
     p.add_argument("--batch-size", type=int, default=16,
                    help="global batch size; split evenly between DDP workers")
     p.add_argument("--model", choices=("unet3plus", "unet"), default="unet3plus")
@@ -257,6 +300,11 @@ def ddp_backend(args, device):
 
 
 def train_run(args, device, rank=0, world=1):
+    if args.epochs < 1:
+        raise ValueError("--epochs must be positive.")
+    if args.max_training_minutes is not None and (not math.isfinite(args.max_training_minutes)
+                                                  or args.max_training_minutes <= 0):
+        raise ValueError("--max-training-minutes must be a finite positive number.")
     distributed = world > 1
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
@@ -306,6 +354,9 @@ def train_run(args, device, rank=0, world=1):
     val_loader = (DataLoader(CachedFilamentTileDataset(cache_path, val_ids), shuffle=False,
                             **{**loader_kwargs, "batch_size": args.batch_size}) if rank == 0 else None)
 
+    training_start = time.monotonic()  # exclude split/cache preparation
+    deadline = (training_start + args.max_training_minutes * 60
+                if args.max_training_minutes is not None else None)
     raw_model = build_model(args.model, base_ch=args.base_ch, cat_channels=args.cat_ch,
                             deep_supervision=args.deep_supervision, levels=args.levels).to(device)
     raw_model = raw_model.to(memory_format=torch.channels_last)
@@ -336,8 +387,11 @@ def train_run(args, device, rank=0, world=1):
             "compiled": args.compile, "compile_mode": args.compile_mode if args.compile else None,
             "fused_adam": args.fused_adam, "batch_size": args.batch_size, "lr": args.lr,
             "epochs": args.epochs, "ddp": distributed, "world_size": world,
+            "max_training_minutes": args.max_training_minutes,
             "ddp_backend": dist.get_backend() if distributed else None,
-            "sampler_padding": sampler.total_size - len(dataset) if distributed else 0}
+            "sampler_padding": sampler.total_size - len(dataset) if distributed else 0,
+            "metric_aggregation": "mean_tile_dice_iou_and_pooled_pixel_confusion",
+            "metric_threshold": 0.5}
     best_path, last_path = args.out_dir / "best_model.pth", args.out_dir / "last_model.pth"
     history, best_dice = [], -1.0
     try:
@@ -345,30 +399,59 @@ def train_run(args, device, rank=0, world=1):
             start = time.time()
             if sampler is not None:
                 sampler.set_epoch(epoch)
-            train_loss, _ = run_epoch(model, train_loader, criterion, device, optimizer, scaler,
+            train_metrics = run_epoch(model, train_loader, criterion, device, optimizer, scaler,
                                       args.max_batches, f"epoch {epoch:02d} train",
-                                      distributed=distributed, progress=rank == 0)
-            val_loss = val_dice = 0.0
+                                      distributed=distributed, progress=rank == 0, return_metrics=True,
+                                      deadline=deadline, ensure_batch=epoch == 1)
+            if train_metrics is None:
+                break
+            val_metrics = None
             if rank == 0:
-                val_loss, val_dice = run_epoch(raw_model if distributed else model, val_loader, criterion, device,
-                                              max_batches=args.max_batches, desc=f"epoch {epoch:02d} val")
+                val_metrics = run_epoch(raw_model if distributed else model, val_loader, criterion, device,
+                                        max_batches=args.max_batches, desc=f"epoch {epoch:02d} val",
+                                        return_metrics=True)
             if distributed:
+                # All ranks must make the same best-checkpoint decision.
                 metric_device = device if dist.get_backend() == "nccl" else torch.device("cpu")
-                metrics = torch.tensor([val_loss, val_dice], dtype=torch.float64, device=metric_device)
+                keys = list(train_metrics)
+                metrics = torch.tensor([val_metrics[k] for k in keys] if rank == 0 else [0.] * len(keys),
+                                       dtype=torch.float64, device=metric_device)
                 dist.broadcast(metrics, src=0)
-                val_loss, val_dice = metrics.tolist()
-            history.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss,
-                            "val_dice": val_dice, "minutes": (time.time() - start) / 60})
+                val_metrics = dict(zip(keys, metrics.tolist()))
+            val_dice = val_metrics["dice"]
+            history.append({"epoch": epoch,
+                            **{f"train_{k}": v for k, v in train_metrics.items()},
+                            **{f"val_{k}": v for k, v in val_metrics.items()},
+                            "minutes": (time.time() - start) / 60})
             if rank == 0:
                 pd.DataFrame(history).to_csv(args.out_dir / "training_history.csv", index=False)
-                save_checkpoint(last_path, model, epoch, args.base_ch, val_dice, meta)
+                checkpoint_meta = {**meta, "val_iou": val_metrics["iou"],
+                                   "train_metrics": train_metrics, "val_metrics": val_metrics,
+                                   "training_elapsed_minutes": (time.monotonic() - training_start) / 60}
+                save_checkpoint(last_path, model, epoch, args.base_ch, val_dice, checkpoint_meta)
                 if val_dice > best_dice:
                     best_dice = val_dice
-                    save_checkpoint(best_path, model, epoch, args.base_ch, val_dice, meta)
-                print(f"epoch {epoch:02d} train_loss={train_loss:.4f} val_loss={val_loss:.4f} "
-                      f"val_tile_dice={val_dice:.4f} best={best_dice:.4f}", flush=True)
+                    save_checkpoint(best_path, model, epoch, args.base_ch, val_dice, checkpoint_meta)
+                print(f"epoch {epoch:02d} train_loss={train_metrics['loss']:.4f} "
+                      f"train_Dice={train_metrics['dice']:.4f} train_IoU={train_metrics['iou']:.4f} "
+                      f"val_loss={val_metrics['loss']:.4f} val_Dice={val_dice:.4f} "
+                      f"val_IoU={val_metrics['iou']:.4f} precision={val_metrics['precision']:.4f} "
+                      f"recall={val_metrics['recall']:.4f} FPR={val_metrics['false_positive_rate']:.6f} "
+                      f"best_Dice={best_dice:.4f}", flush=True)
             if distributed:
                 dist.barrier()
+            # A rank-zero decision avoids one worker starting the next epoch
+            # while another exits after a slow validation/checkpoint write.
+            stop = train_metrics["time_budget_reached"] or (deadline is not None and time.monotonic() >= deadline)
+            if distributed:
+                stop_flag = torch.tensor(int(stop), device=metric_device)
+                dist.broadcast(stop_flag, src=0)
+                stop = bool(stop_flag.item())
+            if stop:
+                if rank == 0:
+                    print("Training time budget reached; continuing with best_model.pth "
+                          f"(best validation Dice={best_dice:.4f}).", flush=True)
+                break
         return best_path
     finally:
         # Compiled frames may outlive this call in a notebook. Release SQLite

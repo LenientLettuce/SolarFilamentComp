@@ -16,7 +16,7 @@ import numpy as np
 DEFAULT_COMPONENT_FILTER = {
     "intensity_tolerance": 8,
     "max_span": 300,
-    "top_percent": 3.0,
+    "top_percent": 2.0,
     "clahe_clip_limit": 2.5,
     "clahe_grid_size": (8, 8),
     "local_background_sigma": 18.0,
@@ -93,8 +93,8 @@ def intensity_connected_labels(candidate: np.ndarray, gray: np.ndarray,
             np.asarray(spans, dtype=np.int64))
 
 
-def largest_component_ids(areas, spans, minimum_area=8, max_span=300, top_percent=3.0):
-    """Largest ceil(3% * eligible count) by area, after area/span rejection."""
+def largest_component_ids(areas, spans, minimum_area=8, max_span=300, top_percent=2.0):
+    """Largest ceil(2% * eligible count) by area, after area/span rejection."""
     if max_span < 0 or not 0 < top_percent <= 100:
         raise ValueError("max_span must be >= 0 and top_percent must be in (0, 100]")
     areas, spans = np.asarray(areas), np.asarray(spans)
@@ -105,7 +105,7 @@ def largest_component_ids(areas, spans, minimum_area=8, max_span=300, top_percen
 
 
 def select_component_mask(image: np.ndarray, **overrides) -> np.ndarray:
-    """Pixels of the largest 3% of eligible components detected after CLAHE.
+    """Pixels of the largest 2% of eligible components detected after CLAHE.
 
     Components spanning more than 300 px along either axis are rejected before
     ranking. An empty disk, response or eligible set produces an all-false mask.

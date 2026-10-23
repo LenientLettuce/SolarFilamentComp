@@ -1,6 +1,6 @@
 """Component-guided inference: selected 256 tiles -> three-view mean -> stitched mask.
 
-CLAHE dark components select the largest 3% by count after rejecting regions
+CLAHE dark components select the largest 2% by count after rejecting regions
 whose max(x span, y span) exceeds 300 px. Only raw grayscale tiles intersecting
 those components reach the U-Net. Original, horizontal-flip and vertical-flip
 probabilities are aligned and averaged. Unselected tiles remain zero; overlapping
@@ -26,7 +26,7 @@ import torch
 from tqdm.auto import tqdm
 
 from pipeline.components import DEFAULT_COMPONENT_FILTER, select_component_mask
-from pipeline.data import PROJECT_ROOT, TEST_IMAGES, TILE_SIZE, data_fraction, fraction_subset, list_images, load_gray
+from pipeline.data import OUTPUT_ROOT, TEST_IMAGES, TILE_SIZE, data_fraction, fraction_subset, list_images, load_gray
 from pipeline.models import load_checkpoint
 from pipeline.submission import mask_to_counts, validate_submission, write_submission
 
@@ -125,7 +125,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--checkpoint", type=Path, required=True)
     p.add_argument("--images", type=Path, default=TEST_IMAGES)
-    p.add_argument("--out", type=Path, default=PROJECT_ROOT / "submission.csv")
+    p.add_argument("--out", type=Path, default=OUTPUT_ROOT / "submission.csv")
     p.add_argument("--data-fraction", type=data_fraction, default=1.0)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--postprocess", type=Path,
@@ -151,8 +151,11 @@ def main(argv=None):
     stride = args.stride if args.stride is not None else settings.get("stride", TILE_SIZE)
     tta = args.tta if args.tta is not None else settings.get("tta", True)
     component_filter = settings.get("component_filter", DEFAULT_COMPONENT_FILTER)
+    if component_filter.get("top_percent") != DEFAULT_COMPONENT_FILTER["top_percent"]:
+        raise ValueError("Re-run validation with the current top-2% component filter before submission.")
     paths = fraction_subset(list_images(args.images), args.data_fraction, args.seed)
     predictions = predict_counts(model, paths, device, postprocess, stride, tta, component_filter)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     rows = write_submission(predictions, args.out)
     summary = validate_submission(args.out, [path.stem for path in paths])
     print(f"wrote {rows} rows to {args.out} with {postprocess}; {summary}")

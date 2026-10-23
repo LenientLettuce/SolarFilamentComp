@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +33,7 @@ import torch
 from pycocotools import mask as mask_utils
 from tqdm.auto import tqdm
 
-from pipeline.components import DEFAULT_COMPONENT_FILTER
+from pipeline.components import DEFAULT_COMPONENT_FILTER, select_component_mask
 from pipeline.data import (
     IMAGE_SIZE,
     TRAIN_IMAGES,
@@ -44,7 +46,7 @@ from pipeline.data import (
     load_or_make_split,
 )
 from pipeline.models import load_checkpoint
-from pipeline.predict import TILE_SIZE, predict_probability, probability_to_instances
+from pipeline.predict import TILE_SIZE, predict_probability, probability_to_instances, selected_tile_coords
 
 IOU_THRESHOLD = 0.5
 RELATION_OVERLAP = 0.5
@@ -144,6 +146,7 @@ def main(argv=None):
     p.add_argument("--min-areas", type=int, nargs="+", default=[25, 50, 100, 200, 400, 800])
     p.add_argument("--close-px", type=int, nargs="+", default=[0, 2])
     p.add_argument("--stride", type=int, default=TILE_SIZE)
+    p.add_argument("--examples", type=int, default=3, help="maximum examples in each best/average/worst gallery")
     p.add_argument("--tta", action=argparse.BooleanOptionalAction, default=True,
                    help="average original, horizontal-flip and vertical-flip predictions (default: enabled)")
     args = p.parse_args(argv)
@@ -161,27 +164,47 @@ def main(argv=None):
         print("Validation skipped: no selected validation files.")
         return
     gt = ground_truth(coco, files)
-    prob_maps = {name: predict_probability(model, load_gray(TRAIN_IMAGES / name), device,
-                                           stride=args.stride, tta=args.tta).astype(np.float16)
-                 for name in tqdm(files, desc="validation probabilities")}
+    # Native float32 maps stay on temporary disk rather than retaining every
+    # 2048x2048 frame in Kaggle RAM. Close mappings before removing the directory.
+    with tempfile.TemporaryDirectory(prefix="filament_validation_") as temporary, ExitStack() as resources:
+        prob_maps, selection = {}, {}
+        for name in tqdm(files, desc="validation probabilities"):
+            image = load_gray(TRAIN_IMAGES / name)
+            candidate = select_component_mask(image, **DEFAULT_COMPONENT_FILTER)
+            coords = selected_tile_coords(candidate, stride=args.stride)
+            coverage = np.zeros_like(candidate)
+            for y, x in coords:
+                coverage[y:y + TILE_SIZE, x:x + TILE_SIZE] = True
+            selection[name] = {"coords": coords, "coverage": encode(coverage)}
+            # Preserve inference precision: float16 storage can move values across
+            # the threshold and disagree with submission's float32 probabilities.
+            probability_path = Path(temporary) / f"{len(prob_maps):06d}.npy"
+            np.save(probability_path, predict_probability(model, image, device, stride=args.stride,
+                                                           tta=args.tta, candidate_mask=candidate))
+            prob_maps[name] = np.load(probability_path, mmap_mode="r")
+            resources.callback(prob_maps[name]._mmap.close)
 
-    table = sweep(prob_maps, gt, args.thresholds, args.min_areas, args.close_px)
-    table.to_csv(out_dir / "sweep.csv", index=False)
-    best = table.iloc[0]
-    postprocess = {"threshold": float(best.threshold), "min_area": int(best.min_area),
-                   "close_px": int(best.close_px), "val_pq": float(best.pq), "val_files": len(files),
-                   "stride": args.stride, "tta": args.tta, "tile_size": TILE_SIZE,
-                   "component_filter": dict(DEFAULT_COMPONENT_FILTER),
-                   "data_fraction": args.data_fraction, "seed": args.seed}
-    (out_dir / "best_postprocess.json").write_text(json.dumps(postprocess, indent=2))
+        table = sweep(prob_maps, gt, args.thresholds, args.min_areas, args.close_px)
+        table.to_csv(out_dir / "sweep.csv", index=False)
+        best = table.iloc[0]
+        postprocess = {"threshold": float(best.threshold), "min_area": int(best.min_area),
+                       "close_px": int(best.close_px), "val_pq": float(best.pq), "val_files": len(files),
+                       "stride": args.stride, "tta": args.tta, "tile_size": TILE_SIZE,
+                       "component_filter": dict(DEFAULT_COMPONENT_FILTER),
+                       "data_fraction": args.data_fraction, "seed": args.seed}
+        (out_dir / "best_postprocess.json").write_text(json.dumps(postprocess, indent=2))
 
-    preds = {name: [encode(m) for m in probability_to_instances(prob, postprocess["threshold"],
-                                                                postprocess["min_area"], postprocess["close_px"])]
-             for name, prob in prob_maps.items()}
-    final = score(preds, gt)
-    pd.DataFrame({"iou": final.pop("matched_ious")}).to_csv(out_dir / "matched_ious.csv", index=False)
-    print(table.head(10).to_string(index=False))
-    print(json.dumps({**postprocess, **final}, indent=2))
+        preds = {name: [encode(m) for m in probability_to_instances(prob, postprocess["threshold"],
+                                                                    postprocess["min_area"], postprocess["close_px"])]
+                 for name, prob in prob_maps.items()}
+        final = score(preds, gt)
+        pd.DataFrame({"iou": final.pop("matched_ious")}).to_csv(out_dir / "matched_ious.csv", index=False)
+        (out_dir / "instance_metrics.json").write_text(json.dumps(final, indent=2))
+        from pipeline.report import validation_diagnostics
+        validation_diagnostics(prob_maps, gt, preds, postprocess, out_dir / "diagnostics", TRAIN_IMAGES,
+                               selection=selection, examples=args.examples)
+        print(table.head(10).to_string(index=False))
+        print(json.dumps({**postprocess, **final}, indent=2))
 
 
 if __name__ == "__main__":
