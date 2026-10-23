@@ -1,0 +1,3 @@
+model,parameters,inference_conv_macs_per_native_tile,best_epoch,selected_val_dice,epochs_recorded,completed_epochs,training_tiles_seen,optimizer_batches,training_seconds,compiled,peak_allocated_gib
+baseline,107577,785055744,11,0.5877484994560596,13,12,15644,983,3615.4246926290007,False,0.0
+fine_structure,107880,788987904,12,0.40774768145071777,14,13,16101,1012,3617.383948064,False,0.0

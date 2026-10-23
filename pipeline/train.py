@@ -1,4 +1,4 @@
-"""Train the notebook U-Net on cached 256x256 tiles.
+"""Train the reference UNet3Plus on cached 256x256 tiles.
 
 Differences from ``old/AnalyzeFilaments.ipynb``, each fixing a problem found in review:
 
@@ -9,15 +9,16 @@ Differences from ``old/AnalyzeFilaments.ipynb``, each fixing a problem found in 
 * tiles come from the persistent cache (``filament_cache.py``), one sample per annotator drawing;
 * random flips and 90-degree rotations (the metric ignores chirality, so mirroring is safe).
 
-The original U-Net, loss and AMP recipe are retained. Optional model compilation
+UNet3Plus uses the comparison notebook's per-tile BCE/Dice and deep supervision.
+The original U-Net remains available with --model unet; its loss is unchanged. Optional model compilation
 and fused Adam use the optimizations measured by UNet_Training_Optimizations.ipynb.
 Checkpoints always store the original model's weights for ordinary inference.
 With --ddp, multiple CUDA GPUs use one process each (NCCL), a shared global batch
 size, and rank-zero validation/checkpointing. One GPU keeps the ordinary path.
 
-    python -m pipeline.train --epochs 10 --out-dir runs/unet32_tiles256
-    python -m pipeline.train --compile --fused-adam --out-dir runs/unet32_tiles256_compile_fused
-    python -m pipeline.train --ddp --compile --fused-adam --out-dir runs/unet32_tiles256_ddp
+    python -m pipeline.train --epochs 10 --out-dir runs/unet3plus4_cat4_levels5_ds_tiles256
+    python -m pipeline.train --compile --fused-adam --out-dir runs/unet3plus4_cat4_levels5_ds_tiles256_compile_fused
+    python -m pipeline.train --ddp --compile --fused-adam --out-dir runs/unet3plus4_cat4_levels5_ds_tiles256_ddp
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ from pipeline.data import (
     load_coco,
     load_or_make_split,
 )
-from pipeline.models import BCEDiceLoss, UNet
+from pipeline.models import BCEDiceLoss, UNet3Plus, UNet3PlusLoss, build_model
 
 
 def tile_sample_ids(cache_path, image_ids, neg_ratio, rng, max_tiles=None) -> list[str]:
@@ -97,6 +98,10 @@ def save_checkpoint(path, model, epoch, base_ch, val_dice=None, extra=None):
     wrappers = (nn.DataParallel, nn.parallel.DistributedDataParallel)
     while isinstance(m, wrappers) or hasattr(m, "_orig_mod"):
         m = m.module if isinstance(m, wrappers) else m._orig_mod
+    architecture = {"model_type": "unet"}
+    if isinstance(m, UNet3Plus):
+        architecture = {"model_type": "unet3plus", "cat_channels": m.cat_channels,
+                        "deep_supervision": m.deep_supervision, "levels": m.levels}
     torch.save({
         "model_state_dict": m.state_dict(),
         "in_channels": 1,
@@ -109,6 +114,7 @@ def save_checkpoint(path, model, epoch, base_ch, val_dice=None, extra=None):
         "data_parallel": isinstance(model, nn.DataParallel),
         "tile_size": TILE_SIZE,
         **(extra or {}),
+        **architecture,
     }, path)
 
 
@@ -127,9 +133,13 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
                 break
             imgs = imgs.to(device, non_blocking=True).contiguous(memory_format=torch.channels_last)
             masks = masks.to(device, non_blocking=True)
+            if hasattr(model, "_orig_mod") and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
+                torch.compiler.cudagraph_mark_step_begin()
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
-                logits = model(imgs)
-                loss = criterion(logits, masks)
+                outputs = model(imgs)
+                # UNet3PlusLoss explicitly casts each head and target to float32.
+                loss = criterion(outputs, masks)
+            logits = outputs[0] if isinstance(outputs, (tuple, list)) else outputs
             if training:
                 optimizer.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
@@ -150,16 +160,21 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "runs" / "unet32_tiles256")
+    p.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "runs" / "unet3plus4_cat4_levels5_ds_tiles256")
     p.add_argument("--cache-dir", type=Path, default=PROJECT_ROOT / "cache")
     p.add_argument("--split-path", type=Path, help="optional saved file split; defaults to the repository split")
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--batch-size", type=int, default=16,
                    help="global batch size; split evenly between DDP workers")
-    p.add_argument("--base-ch", type=int, default=32)
+    p.add_argument("--model", choices=("unet3plus", "unet"), default="unet3plus")
+    p.add_argument("--base-ch", type=int, default=4)
+    p.add_argument("--cat-ch", type=int, default=4, help="UNet3Plus channels per full-scale path")
+    p.add_argument("--levels", type=int, choices=range(2, 6), default=5,
+                   help="UNet3Plus encoder levels; 5 matches the comparison notebook")
+    p.add_argument("--deep-supervision", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False,
-                   help="compile the U-Net for training; compilation is reused across epochs")
+                   help="compile the model for training; compilation is reused across epochs")
     p.add_argument("--compile-mode", choices=("default", "reduce-overhead", "max-autotune"), default="default")
     p.add_argument("--fused-adam", action=argparse.BooleanOptionalAction, default=False,
                    help="use fused Adam on CUDA, independently of model compilation")
@@ -291,7 +306,8 @@ def train_run(args, device, rank=0, world=1):
     val_loader = (DataLoader(CachedFilamentTileDataset(cache_path, val_ids), shuffle=False,
                             **{**loader_kwargs, "batch_size": args.batch_size}) if rank == 0 else None)
 
-    raw_model = UNet(in_channels=1, out_channels=1, base_ch=args.base_ch).to(device)
+    raw_model = build_model(args.model, base_ch=args.base_ch, cat_channels=args.cat_ch,
+                            deep_supervision=args.deep_supervision, levels=args.levels).to(device)
     raw_model = raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.Adam(raw_model.parameters(), lr=args.lr,
                                  **({"fused": True} if args.fused_adam else {}))
@@ -306,15 +322,16 @@ def train_run(args, device, rank=0, world=1):
     if not distributed and device.type == "cuda" and torch.cuda.device_count() > 1:
         model = nn.DataParallel(model)
     if rank == 0:
-        print(f"DDP={distributed} world_size={world} global_batch={args.batch_size} "
+        print(f"model={args.model} DDP={distributed} world_size={world} global_batch={args.batch_size} "
               f"batch_per_process={args.batch_size // world} compile={args.compile} "
               f"mode={args.compile_mode if args.compile else 'eager'} fused_adam={args.fused_adam}", flush=True)
         if args.compile:
             print("The first compiled batches and new batch shapes may include compilation.", flush=True)
-    criterion = BCEDiceLoss()
+    criterion = UNet3PlusLoss() if args.model == "unet3plus" else BCEDiceLoss()
     scaler = torch.amp.GradScaler(device.type, enabled=device.type == "cuda")
 
-    meta = {"split": split, "neg_ratio": args.neg_ratio, "cache_path": str(cache_path),
+    meta = {"loss": "per_tile_bce_dice_smooth1_mean_heads" if args.model == "unet3plus" else "legacy_bce_dice",
+            "split": split, "neg_ratio": args.neg_ratio, "cache_path": str(cache_path),
             "data_fraction": args.data_fraction, "seed": args.seed,
             "compiled": args.compile, "compile_mode": args.compile_mode if args.compile else None,
             "fused_adam": args.fused_adam, "batch_size": args.batch_size, "lr": args.lr,

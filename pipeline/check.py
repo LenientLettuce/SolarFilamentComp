@@ -23,7 +23,7 @@ from filament_cache import CachedFilamentTileDataset, default_cache_path, sample
 from pipeline import data, evaluate, predict, train
 from pipeline.components import intensity_connected_labels, largest_component_ids, select_component_mask
 from pipeline.evaluate import encode, score
-from pipeline.models import BCEDiceLoss, UNet, load_checkpoint
+from pipeline.models import BCEDiceLoss, UNet, UNet3PlusLoss, load_checkpoint
 from pipeline.predict import predict_probability, probability_to_instances, selected_tile_coords
 from pipeline.submission import counts_to_mask, mask_to_counts, validate_submission, write_submission
 
@@ -167,7 +167,7 @@ def check_small_training():
              patch.multiple(train, ANNOTATION_PATH=annotations, TRAIN_IMAGES=images,
                             load_coco=lambda: coco, load_or_make_split=lambda _: split):
             best = train.main(["--out-dir", str(root / "run"), "--cache-dir", str(root / "cache"),
-                               "--epochs", "1", "--batch-size", "2", "--base-ch", "2", "--max-batches", "1"])
+                               "--epochs", "1", "--batch-size", "2", "--base-ch", "2", "--cat-ch", "2", "--levels", "4", "--max-batches", "1"])
         checkpoint = torch.load(best, map_location="cpu", weights_only=False)
         assert checkpoint["tile_size"] == 256 and checkpoint["neg_ratio"] == 0
         assert np.isfinite(checkpoint["val_dice"])
@@ -281,7 +281,7 @@ def check_ddp_training():
             best = train.launch_training([
                 "--ddp", "--ddp-backend", "gloo", "--out-dir", str(root / "run"),
                 "--cache-dir", str(root / "cache"), "--split-path", str(split_path),
-                "--epochs", "2", "--batch-size", "4", "--base-ch", "2",
+                "--epochs", "2", "--batch-size", "4", "--base-ch", "2", "--cat-ch", "2", "--levels", "4",
             ], processes=2)
         assert best.is_file()
         restored, checkpoint = load_checkpoint(root / "run" / "last_model.pth")
@@ -295,7 +295,7 @@ def check_ddp_training():
         dataset = CachedFilamentTileDataset(checkpoint["cache_path"], ids)
         try:
             _, dice = train.run_epoch(restored, torch.utils.data.DataLoader(dataset, batch_size=4),
-                                       BCEDiceLoss(), torch.device("cpu"))
+                                       UNet3PlusLoss(), torch.device("cpu"))
             assert abs(dice - checkpoint["val_dice"]) < 1e-6
         finally:
             dataset.close()
