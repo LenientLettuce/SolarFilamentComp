@@ -135,7 +135,8 @@ class FineStructureNotebookTests(unittest.TestCase):
                 torch.testing.assert_close(a, b, rtol=0, atol=0)
             loss, _ = ns['loss_bundle'](left, targets)
             ablated, _ = ns['loss_bundle'](right, targets, focused=True,
-                                          head_weights=[1.] * 5, gamma=0., thin_weight=0.)
+                                          head_weights=[1.] * 5, gamma=0., thin_weight=0.,
+                                          hard_weight=0., boundary_weight=0.)
             torch.testing.assert_close(loss, ablated, rtol=0, atol=0)
             focused_loss, _ = ns['loss_bundle'](right, targets, focused=True)
             focused_loss.backward()
@@ -163,6 +164,76 @@ class FineStructureNotebookTests(unittest.TestCase):
                      for n in ast.walk(loop) if isinstance(n, ast.Call)
                      and isinstance(n.func, (ast.Name, ast.Attribute))]
             self.assertFalse(forbidden.intersection(calls))
+
+    def test_hard_pixels_preserve_prevalence_and_correct_both_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ns, _ = fixture(Path(tmp), enabled=False)
+            # Two foreground pixels, six background: hardest half of EACH class.
+            target = torch.tensor([[[[1., 1., 0., 0., 0., 0., 0., 0.]]]])
+            logits = torch.tensor([[[[-4., 4., 4., 2., 1., -1., -2., -4.]]]], requires_grad=True)
+            bce = F.binary_cross_entropy_with_logits(logits, target, reduction='none')
+            loss = ns['prevalence_region_bce'](bce, (target.bool(), ~target.bool()), .5).mean()
+            expected = .25 * bce.flatten()[0] + .75 * bce.flatten()[2:5].mean()
+            torch.testing.assert_close(loss, expected)
+            loss.backward()
+            self.assertLess(logits.grad.flatten()[0], 0)  # recover missed foreground
+            self.assertGreater(logits.grad.flatten()[2], 0)  # suppress confident false blob
+            self.assertEqual(logits.grad.flatten()[1], 0)  # easy foreground not mined
+            self.assertEqual(logits.grad.flatten()[-1], 0)  # easy background not mined
+
+    def test_sparse_foreground_does_not_get_half_the_auxiliary_weight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ns, _ = fixture(Path(tmp), enabled=False)
+            target = torch.zeros(1, 1, 10, 10)
+            target[0, 0, 5, 5] = 1  # 1% foreground
+            for fraction in [.2, 1.]:
+                logits = torch.zeros_like(target, requires_grad=True)
+                bce = F.binary_cross_entropy_with_logits(logits, target, reduction='none')
+                loss = ns['prevalence_region_bce'](
+                    bce, (target.bool(), ~target.bool()), fraction).mean()
+                loss.backward()
+                foreground_gradient = logits.grad[target.bool()].abs().sum()
+                background_gradient = logits.grad[~target.bool()].abs().sum()
+                torch.testing.assert_close(background_gradient / foreground_gradient, torch.tensor(99.))
+                if fraction == 1.:
+                    torch.testing.assert_close(loss, bce.mean())
+            # Boundary bands must also retain the FULL tile's 1:99 proportions.
+            logits = torch.zeros_like(target, requires_grad=True)
+            bce = F.binary_cross_entropy_with_logits(logits, target, reduction='none')
+            bands = ns['boundary_regions'](target)
+            counts = (target.bool().sum((1, 2, 3)), (~target.bool()).sum((1, 2, 3)))
+            ns['prevalence_region_bce'](bce, bands, class_counts=counts).sum().backward()
+            ratio = logits.grad[bands[1]].abs().sum() / logits.grad[bands[0]].abs().sum()
+            torch.testing.assert_close(ratio, torch.tensor(99.))
+
+    def test_boundary_bands_and_empty_full_masks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ns, _ = fixture(Path(tmp), enabled=False)
+            target = torch.zeros(3, 1, 32, 32)
+            target[0, :, 8:24, 8:24] = 1
+            target[2] = 1
+            inner, outer = ns['boundary_regions'](target)
+            self.assertTrue(inner[0, 0, 8, 12])
+            self.assertTrue(outer[0, 0, 7, 12])
+            self.assertFalse(inner[0, 0, 16, 16])
+            self.assertFalse(outer[0, 0, 0, 0])
+            self.assertFalse((inner & outer).any())
+            self.assertFalse(inner[1:].any())
+            self.assertFalse(outer[1:].any())
+            logits = torch.zeros_like(target, requires_grad=True)
+            bce = F.binary_cross_entropy_with_logits(logits, target, reduction='none')
+            boundary = ns['prevalence_region_bce'](bce, (inner, outer))
+            boundary.sum().backward()
+            self.assertLess(logits.grad[0, 0, 8, 12], 0)
+            self.assertGreater(logits.grad[0, 0, 7, 12], 0)
+            self.assertEqual(logits.grad[0, 0, 16, 16], 0)
+            torch.testing.assert_close(boundary[1:], torch.zeros(2))
+            for empty_or_full in target[1:]:
+                output = torch.zeros_like(empty_or_full[None], requires_grad=True)
+                loss, _ = ns['loss_bundle'](output, empty_or_full[None], focused=True)
+                loss.backward()
+                self.assertTrue(torch.isfinite(loss))
+                self.assertTrue(torch.isfinite(output.grad).all())
 
     def test_thin_proxy_and_microbatch_gradients(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -257,6 +328,67 @@ class FineStructureNotebookTests(unittest.TestCase):
             self.assertIsNone(metrics)
             self.assertTrue(rows.empty)
             self.assertFalse(complete)
+
+    def test_region_confidence_and_useful_vs_harmful_growth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ns, sources = fixture(Path(tmp), enabled=False)
+            execute(ns, sources['region_diagnostics'])
+            probability = np.zeros((10, 12), dtype=np.float32)
+            truth = np.zeros_like(probability)
+            truth[2:5, 1:4] = 1
+            probability[2:5, 1:4] = .4
+            probability[3, 4] = .4  # spill outside true structure
+            probability[6:9, 8:11] = .4  # false blob
+            probability[3, 2] = probability[7, 9] = .95
+            rows, growth = ns['measure_probability_regions'](probability, truth, growth_thresholds=(.35,))
+            self.assertEqual(len(rows), 2)
+            actual, false = rows
+            self.assertEqual(actual['region_precision'], 1.)
+            self.assertAlmostEqual(actual['target_coverage'], 1 / 9)
+            self.assertEqual(false['category'], 'false')
+            self.assertTrue(np.isnan(false['target_coverage']))
+            self.assertEqual(growth[0]['useful_pixels'], 8)
+            self.assertEqual(growth[0]['harmful_pixels'], 1)
+            self.assertAlmostEqual(growth[0]['growth_precision'], 8 / 9)
+            self.assertEqual(growth[1]['harmful_pixels'], 8)
+            self.assertEqual(growth[1]['growth_precision'], 0)
+            self.assertFalse(any(row['merged'] for row in growth))
+            self.assertEqual(ns['confidence_auc'](pd.DataFrame(rows), 'confidence_top20'), .5)
+            self.assertTrue(np.isnan(ns['confidence_auc'](pd.DataFrame([actual]), 'confidence_top20')))
+            self.assertEqual(ns['measure_probability_regions'](np.zeros_like(truth), truth), ([], []))
+            # Pure Python labeling must give the same measurements as OpenCV.
+            with patch.dict(ns, cv2=None):
+                other_rows, other_growth = ns['measure_probability_regions'](
+                    probability, truth, growth_thresholds=(.35,))
+            pd.testing.assert_frame_equal(pd.DataFrame(rows), pd.DataFrame(other_rows))
+            pd.testing.assert_frame_equal(pd.DataFrame(growth), pd.DataFrame(other_growth))
+
+    def test_growth_mergers_and_saved_checkpoint_diagnostic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ns, sources = fixture(Path(tmp))
+            execute(ns, sources['region_diagnostics'])
+            probability = np.zeros((5, 7), dtype=np.float32)
+            probability[2, 1:6] = .4
+            probability[2, 1] = probability[2, 5] = .95
+            _, growth = ns['measure_probability_regions'](
+                probability, np.zeros_like(probability), growth_thresholds=(.35,))
+            self.assertTrue(all(row['merged'] and row['attached_seed_count'] == 2 for row in growth))
+            for name in ns['MODEL_NAMES']:
+                model = ns['initialize_model'](name)
+                with torch.no_grad():
+                    model.output.weight.zero_()
+                    model.output.bias.fill_(2.)
+                ns['save_checkpoint'](ns['OUTPUT_DIR'] / f'{name}_best.pt', model, name, 0, {})
+            with patch.dict(ns, COMPILE_MODEL=True), patch.object(torch, 'compile', side_effect=AssertionError('No compilation')):
+                regions, growth, summary, output = ns['analyze_saved_regions'](ns['OUTPUT_DIR'])
+            self.assertEqual(len(regions), 4)  # two exact saved validation IDs per model
+            self.assertEqual(set(regions.sample_id), set(ns['sample_ids']['val']))
+            self.assertEqual(len(summary), 6)
+            self.assertTrue(growth.growth_precision.isna().all())  # full-tile seeds cannot grow
+            for filename in ['settings.json', 'regions.csv', 'growth.csv', 'confidence_auc.csv',
+                             'confidence_bins.csv', 'growth_bins.csv', 'confidence_and_growth.png']:
+                self.assertTrue((output / filename).is_file())
+            plt.close('all')
 
     @unittest.skipUnless(os.environ.get('FILAMENT_TEST_CUDA') == '1' and torch.cuda.is_available(),
                          'Set FILAMENT_TEST_CUDA=1 on a CUDA/Inductor host')
