@@ -132,6 +132,8 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
     training = optimizer is not None
     model.train(training)
     use_amp = device.type == "cuda"
+    if use_amp:
+        torch.cuda.reset_peak_memory_stats(device)
     # loss, tile Dice sum, tile IoU sum, TP, FP, FN, TN, tiles
     totals = torch.zeros(8, dtype=torch.float64, device=device)
     n_batches = min(len(loader), max_batches) if max_batches else len(loader)
@@ -151,6 +153,10 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
                 if stop.item():
                     budget_expired = True
                     break
+            if training:
+                # Release the previous step's gradient storage before forward
+                # activations and CUDA Graph workspaces reach their peak.
+                optimizer.zero_grad(set_to_none=True)
             imgs = imgs.to(device, non_blocking=True).contiguous(memory_format=torch.channels_last)
             masks = masks.to(device, non_blocking=True)
             if hasattr(model, "_orig_mod") and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
@@ -161,7 +167,6 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
                 loss = criterion(outputs, masks)
             logits = outputs[0] if isinstance(outputs, (tuple, list)) else outputs
             if training:
-                optimizer.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 scaler.step(optimizer)
                 scaler.update()
@@ -183,10 +188,18 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
                 bar.set_postfix(Dice=f"{(totals[1] / totals[7]).item():.4f}",
                                 IoU=f"{(totals[2] / totals[7]).item():.4f}", refresh=False)
                 processed_batches += 1
+            # Do not keep the previous graph's outputs alive while the next
+            # forward executes. In CUDA Graph Trees these references also
+            # constrain which private-pool storage can be safely reused.
+            del outputs, logits, loss, imgs, masks, pred, target
+            del tp, fp, fn, tn, union, denom, dice, iou
+    peaks = (torch.tensor([torch.cuda.max_memory_allocated(device), torch.cuda.max_memory_reserved(device)],
+                          dtype=torch.float64, device=device) / 2**30 if use_amp else torch.zeros(2, device=device))
     if distributed:
         metric_device = device if dist.get_backend() == "nccl" else torch.device("cpu")
         totals = totals.to(metric_device)
         dist.all_reduce(totals)
+        dist.all_reduce(peaks, op=dist.ReduceOp.MAX)
     total_loss, total_dice, total_iou, tp, fp, fn, tn, seen = totals.tolist()
     if not seen:
         if training and deadline is not None:
@@ -195,7 +208,8 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
     metrics = metrics_from_counts(tp, fp, fn, tn)
     metrics.update(global_dice=metrics["dice"], global_iou=metrics["iou"],
                    loss=total_loss / seen, dice=total_dice / seen, iou=total_iou / seen, tiles=int(seen),
-                   completed_epoch=processed_batches == len(loader), time_budget_reached=budget_expired)
+                   completed_epoch=processed_batches == len(loader), time_budget_reached=budget_expired,
+                   peak_allocated_gib=peaks[0].item(), peak_reserved_gib=peaks[1].item())
     return metrics if return_metrics else (metrics["loss"], metrics["dice"])
 
 
@@ -218,7 +232,9 @@ def parse_args(argv=None):
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False,
                    help="compile the model for training; compilation is reused across epochs")
-    p.add_argument("--compile-mode", choices=("default", "reduce-overhead", "max-autotune"), default="default")
+    p.add_argument("--compile-mode", choices=("default", "reduce-overhead", "max-autotune",
+                                             "max-autotune-no-cudagraphs"), default="default",
+                   help="max-autotune-no-cudagraphs tunes kernels without CUDA Graph workspace pools")
     p.add_argument("--fused-adam", action=argparse.BooleanOptionalAction, default=False,
                    help="use fused Adam on CUDA, independently of model compilation")
     p.add_argument("--ddp", action=argparse.BooleanOptionalAction, default=False,
@@ -437,6 +453,8 @@ def train_run(args, device, rank=0, world=1):
                       f"val_loss={val_metrics['loss']:.4f} val_Dice={val_dice:.4f} "
                       f"val_IoU={val_metrics['iou']:.4f} precision={val_metrics['precision']:.4f} "
                       f"recall={val_metrics['recall']:.4f} FPR={val_metrics['false_positive_rate']:.6f} "
+                      f"train_peak_VRAM={train_metrics.get('peak_allocated_gib', 0):.2f}GiB "
+                      f"train_peak_reserved={train_metrics.get('peak_reserved_gib', 0):.2f}GiB "
                       f"best_Dice={best_dice:.4f}", flush=True)
             if distributed:
                 dist.barrier()

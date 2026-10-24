@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import weakref
 from unittest.mock import patch
 import zipfile
 
@@ -20,7 +21,7 @@ from pipeline import data, evaluate, predict, train
 from pipeline.check import Echo
 from pipeline.components import DEFAULT_COMPONENT_FILTER, largest_component_ids
 from pipeline.metrics import pixel_metrics
-from pipeline.models import BCEDiceLoss
+from pipeline.models import BCEDiceLoss, UNet3PlusLoss
 from pipeline.report import ranked_examples, training_curves, validation_diagnostics
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,6 +88,42 @@ class RuntimeReportingTests(unittest.TestCase):
         self.assertTrue(metrics["time_budget_reached"])
         self.assertFalse(metrics["completed_epoch"])
         self.assertFalse(torch.equal(before, model.weight))
+
+    def test_training_releases_gradients_and_previous_outputs_before_forward(self):
+        class ProbedModel(nn.Conv2d):
+            previous_outputs = ()
+            calls = 0
+
+            def forward(self, images):
+                assert all(parameter.grad is None for parameter in self.parameters())
+                assert all(ref() is None for ref in self.previous_outputs)
+                primary = super().forward(images)
+                outputs = (primary, primary * 0.5)
+                self.previous_outputs = tuple(weakref.ref(output) for output in outputs)
+                self.calls += 1
+                return outputs
+
+        torch.manual_seed(42)
+        model, reference = ProbedModel(1, 1, 1), nn.Conv2d(1, 1, 1)
+        reference.load_state_dict(model.state_dict())
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+        reference_optimizer = torch.optim.SGD(reference.parameters(), lr=0.01)
+        scaler = torch.amp.GradScaler("cpu", enabled=False)
+        criterion = UNet3PlusLoss()
+        images, masks = torch.rand(2, 1, 8, 8), torch.randint(0, 2, (2, 1, 8, 8)).float()
+        metrics = train.run_epoch(model, [(images, masks)] * 3, criterion, torch.device("cpu"),
+                                  optimizer, scaler, return_metrics=True, progress=False)
+        for _ in range(3):
+            reference_optimizer.zero_grad(set_to_none=True)
+            logits = reference(images)
+            criterion((logits, logits * 0.5), masks).backward()
+            reference_optimizer.step()
+        self.assertEqual(model.calls, 3)
+        self.assertTrue(all(ref() is None for ref in model.previous_outputs))
+        for actual, expected in zip(model.parameters(), reference.parameters()):
+            torch.testing.assert_close(actual, expected)
+        self.assertEqual(metrics["tiles"], 6)
+        self.assertEqual(metrics["peak_allocated_gib"], 0)
 
     def test_time_limited_training_saves_best_and_finishes_ddp(self):
         for processes in (1, 2):

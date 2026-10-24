@@ -6,8 +6,13 @@ cache/
 runs/
 __pycache__/
 .ipynb_checkpoints/
+/.pytest_cache
 
 # Regenerated experiment figures, arrays, and checkpoints (kept locally).
 /tests/poc_outputs/
 /tests/connected_components_graphs/
 /submission.csv
+/Current_Best_Model
+/tests/Good But Not Using No More
+/tests/Failed
+/tests/adaptive_tiling_runs
