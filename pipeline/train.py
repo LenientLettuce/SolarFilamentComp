@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 from datetime import timedelta
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +46,7 @@ from torch.utils.data.distributed import DistributedSampler
 from tqdm.auto import tqdm
 
 from pipeline.cache import (
+    RASTERIZER,
     CachedFilamentTileDataset,
     build_cache,
     default_cache_path,
@@ -63,8 +65,10 @@ from pipeline.data import (
     load_coco,
     load_or_make_split,
 )
-from pipeline.models import BCEDiceLoss, UNet3Plus, UNet3PlusLoss, build_model
+from pipeline.models import BCEDiceLoss, ModelWithLoss, UNet3Plus, UNet3PlusLoss, build_model
+from pipeline.crops import CROP_POLICY
 from pipeline.metrics import metrics_from_counts
+from pipeline.annotation_policy import prepare_training_annotations
 
 
 def tile_sample_ids(cache_path, image_ids, neg_ratio, rng, max_tiles=None) -> list[str]:
@@ -97,11 +101,17 @@ def dice_coefficient(logits, targets, threshold=0.5, smooth=1e-7):
 def save_checkpoint(path, model, epoch, base_ch, val_dice=None, extra=None):
     # Notebook format (cell 25) plus pipeline metadata.
     m = model
-    # Compilation and DataParallel can both wrap the original model. Saving the
-    # unwrapped module avoids module./_orig_mod. prefixes in inference checkpoints.
+    # Strip training/loss, compilation and parallel wrappers from saved weights.
     wrappers = (nn.DataParallel, nn.parallel.DistributedDataParallel)
-    while isinstance(m, wrappers) or hasattr(m, "_orig_mod"):
-        m = m.module if isinstance(m, wrappers) else m._orig_mod
+    data_parallel = False
+    while isinstance(m, (*wrappers, ModelWithLoss)) or hasattr(m, "_orig_mod"):
+        if isinstance(m, wrappers):
+            data_parallel |= isinstance(m, nn.DataParallel)
+            m = m.module
+        elif isinstance(m, ModelWithLoss):
+            m = m.model
+        else:
+            m = m._orig_mod
     architecture = {"model_type": "unet"}
     if isinstance(m, UNet3Plus):
         architecture = {"model_type": "unet3plus", "cat_channels": m.cat_channels,
@@ -115,20 +125,59 @@ def save_checkpoint(path, model, epoch, base_ch, val_dice=None, extra=None):
         "val_iou": -1.0,
         "epoch": int(epoch),
         "threshold": 0.5,
-        "data_parallel": isinstance(model, nn.DataParallel),
+        "data_parallel": data_parallel,
         "tile_size": TILE_SIZE,
         **(extra or {}),
         **architecture,
     }, path)
 
 
+def profile_callback(trace_path):
+    """Export a bounded diagnostic trace plus synchronization/layout summaries."""
+    trace_path = Path(trace_path)
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def save(profiler):
+        profiler.export_chrome_trace(str(trace_path))
+        watched = {"aten::item", "aten::_local_scalar_dense", "aten::contiguous", "aten::clone",
+                   "aten::copy_", "aten::_to_copy"}
+        rows = [dict(operation=event.key, calls=event.count, cpu_time_us=event.cpu_time_total,
+                     device_time_us=event.device_time_total)
+                for event in profiler.key_averages()
+                if event.key in watched or event.key.startswith("pipeline/")]
+        trace_path.with_suffix(".summary.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+
+    return save
+
+
+def tile_confusion_counts(logits, masks):
+    # Preserve float32 sigmoid rounding at 0.5: tiny negative logits can round
+    # to exactly 0.5, so logits >= 0 would change the reference hard masks.
+    pred = logits.detach().float().sigmoid() >= 0.5
+    target = masks > 0.5
+    dims = tuple(range(1, pred.ndim))
+    tp = (pred & target).sum(dims).double()
+    predicted_area = pred.sum(dims).double()
+    target_area = target.sum(dims).double()
+    fp, fn = predicted_area - tp, target_area - tp
+    tn = pred[0].numel() - predicted_area - fn
+    return tp, fp, fn, tn
+
+
 def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max_batches=None, desc="",
-              distributed=False, progress=True, return_metrics=False, deadline=None, ensure_batch=False):
+              distributed=False, progress=True, return_metrics=False, deadline=None, ensure_batch=False,
+              deadline_check_steps=1, progress_interval=5.0, model_with_loss=False,
+              profile_trace=None, profile_steps=0):
     """Train/evaluate, measuring every tile's Dice/IoU and pooled pixel counts.
 
     The default (loss, mean tile Dice) return remains compatible with callers.
     ``return_metrics=True`` includes IoU, precision, recall and FPR as well.
+    Deadline collectives run on a shared batch schedule, every N completed steps
+    plus the first opportunity after the guaranteed batch. The soft deadline may
+    overrun by N steps (including compilation), validation and checkpoint saving.
     """
+    if deadline_check_steps < 1:
+        raise ValueError("deadline_check_steps must be positive.")
     training = optimizer is not None
     model.train(training)
     use_amp = device.type == "cuda"
@@ -139,18 +188,39 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
     n_batches = min(len(loader), max_batches) if max_batches else len(loader)
     processed_batches = 0
     budget_expired = False
-    with torch.set_grad_enabled(training):
-        bar = tqdm(loader, total=n_batches, desc=desc, mininterval=5, disable=not progress)
+    last_display = time.monotonic() if progress else None
+    # One reusable collective flag; single-process runs do not need a GPU flag.
+    stop_flag = (torch.zeros((), dtype=torch.int32, device=device)
+                 if distributed and training and deadline is not None else None)
+    profiling = profile_trace is not None and profile_steps > 0
+    profiler = (torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU] +
+                   ([torch.profiler.ProfilerActivity.CUDA] if use_amp else []),
+        schedule=torch.profiler.schedule(wait=0, warmup=0, active=profile_steps, repeat=1),
+        on_trace_ready=profile_callback(profile_trace), record_shapes=True, profile_memory=True,
+    ) if profiling else nullcontext())
+    record = torch.profiler.record_function if profiling else lambda name: nullcontext()
+    with torch.set_grad_enabled(training), profiler as prof:
+        bar = tqdm(loader, total=n_batches, desc=desc, mininterval=progress_interval, disable=not progress)
         for batch_idx, (imgs, masks) in enumerate(bar, 1):
             if batch_idx > n_batches:
                 break
-            if training and deadline is not None and not (ensure_batch and batch_idx == 1):
+            check_due = processed_batches % deadline_check_steps == 0 or (ensure_batch and batch_idx == 2)
+            if training and deadline is not None and check_due and not (ensure_batch and batch_idx == 1):
                 # Any worker can expire the shared soft budget. Every rank takes
                 # the same branch before entering DDP forward/backward collectives.
-                stop = torch.tensor(int(time.monotonic() >= deadline), device=device)
-                if distributed:
-                    dist.all_reduce(stop, op=dist.ReduceOp.MAX)
-                if stop.item():
+                with record("pipeline/deadline_check"):
+                    # Include queued GPU work before sampling the CPU clock.
+                    # Otherwise a fast CPU can enqueue many unchecked batches,
+                    # invalidating the documented N-step overrun allowance.
+                    if use_amp:
+                        torch.cuda.current_stream(device).synchronize()
+                    stop = time.monotonic() >= deadline
+                    if distributed:
+                        stop_flag.fill_(int(stop))
+                        dist.all_reduce(stop_flag, op=dist.ReduceOp.MAX)
+                        stop = bool(stop_flag.item())
+                if stop:
                     budget_expired = True
                     break
             if training:
@@ -161,23 +231,22 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
             masks = masks.to(device, non_blocking=True)
             if hasattr(model, "_orig_mod") and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
                 torch.compiler.cudagraph_mark_step_begin()
-            with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
-                outputs = model(imgs)
-                # UNet3PlusLoss explicitly casts each head and target to float32.
-                loss = criterion(outputs, masks)
-            logits = outputs[0] if isinstance(outputs, (tuple, list)) else outputs
-            if training:
-                scaler.scale(loss).backward()
-                scaler.step(optimizer)
-                scaler.update()
-            with torch.no_grad():
-                pred = logits.detach().float().sigmoid() >= 0.5
-                target = masks > 0.5
-                dims = tuple(range(1, pred.ndim))
-                tp = (pred & target).sum(dims).double()
-                fp = (pred & ~target).sum(dims).double()
-                fn = (~pred & target).sum(dims).double()
-                tn = (~pred & ~target).sum(dims).double()
+            outputs = None
+            with record("pipeline/forward_loss"), torch.autocast(
+                    device_type=device.type, dtype=torch.float16, enabled=use_amp):
+                if model_with_loss:
+                    loss, logits = model(imgs, masks)
+                else:
+                    outputs = model(imgs)
+                    loss = criterion(outputs, masks)
+                    logits = outputs[0] if isinstance(outputs, (tuple, list)) else outputs
+            with record("pipeline/backward_step"):
+                if training:
+                    scaler.scale(loss).backward()
+                    scaler.step(optimizer)
+                    scaler.update()
+            with record("pipeline/metrics"), torch.no_grad():
+                tp, fp, fn, tn = tile_confusion_counts(logits, masks)
                 union = tp + fp + fn
                 denom = 2 * tp + fp + fn
                 dice = torch.where(denom > 0, 2 * tp / denom.clamp_min(1), 1.0)
@@ -185,14 +254,20 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
                 bs = imgs.size(0)
                 totals += torch.stack([loss.detach().double() * bs, dice.sum(), iou.sum(),
                                        tp.sum(), fp.sum(), fn.sum(), tn.sum(), tp.new_tensor(bs)])
-                bar.set_postfix(Dice=f"{(totals[1] / totals[7]).item():.4f}",
-                                IoU=f"{(totals[2] / totals[7]).item():.4f}", refresh=False)
+                if progress and time.monotonic() - last_display >= progress_interval:
+                    with record("pipeline/progress_display"):
+                        display_dice, display_iou = (totals[1:3] / totals[7]).tolist()
+                        bar.set_postfix(Dice=f"{display_dice:.4f}", IoU=f"{display_iou:.4f}", refresh=False)
+                    last_display = time.monotonic()
                 processed_batches += 1
             # Do not keep the previous graph's outputs alive while the next
             # forward executes. In CUDA Graph Trees these references also
             # constrain which private-pool storage can be safely reused.
-            del outputs, logits, loss, imgs, masks, pred, target
+            del outputs, logits, loss, imgs, masks
             del tp, fp, fn, tn, union, denom, dice, iou
+            if profiling:
+                prof.step()
+        bar.close()
     peaks = (torch.tensor([torch.cuda.max_memory_allocated(device), torch.cuda.max_memory_reserved(device)],
                           dtype=torch.float64, device=device) / 2**30 if use_amp else torch.zeros(2, device=device))
     if distributed:
@@ -200,7 +275,9 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
         totals = totals.to(metric_device)
         dist.all_reduce(totals)
         dist.all_reduce(peaks, op=dist.ReduceOp.MAX)
-    total_loss, total_dice, total_iou, tp, fp, fn, tn, seen = totals.tolist()
+    # One small host transfer after all epoch reductions, including memory peaks.
+    total_loss, total_dice, total_iou, tp, fp, fn, tn, seen, peak_allocated, peak_reserved = torch.cat(
+        (totals, peaks.to(totals))).tolist()
     if not seen:
         if training and deadline is not None:
             return None
@@ -209,18 +286,24 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
     metrics.update(global_dice=metrics["dice"], global_iou=metrics["iou"],
                    loss=total_loss / seen, dice=total_dice / seen, iou=total_iou / seen, tiles=int(seen),
                    completed_epoch=processed_batches == len(loader), time_budget_reached=budget_expired,
-                   peak_allocated_gib=peaks[0].item(), peak_reserved_gib=peaks[1].item())
+                   peak_allocated_gib=peak_allocated, peak_reserved_gib=peak_reserved)
     return metrics if return_metrics else (metrics["loss"], metrics["dice"])
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--out-dir", type=Path, default=OUTPUT_ROOT / "runs" / "unet3plus4_cat4_levels5_ds_tiles256")
+    p.add_argument("--out-dir", type=Path, help="default run name includes the training annotation policy")
     p.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
     p.add_argument("--split-path", type=Path, help="optional saved file split; defaults to the repository split")
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--max-training-minutes", type=float, default=None,
                    help="soft runtime budget excluding cache preparation; finish batch, validate and save before stopping")
+    p.add_argument("--deadline-check-steps", type=int, default=16,
+                   help="check the shared budget every N steps, also immediately after the guaranteed first batch; "
+                        "may overrun by N steps plus validation/saving; use 1 for the original cadence")
+    p.add_argument("--profile-steps", type=int, default=0,
+                   help="diagnose the first N training steps per rank with CPU/CUDA traces and layout-copy summaries; "
+                        "0 disables profiling; profiling adds overhead")
     p.add_argument("--batch-size", type=int, default=16,
                    help="global batch size; split evenly between DDP workers")
     p.add_argument("--model", choices=("unet3plus", "unet"), default="unet3plus")
@@ -232,6 +315,9 @@ def parse_args(argv=None):
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False,
                    help="compile the model for training; compilation is reused across epochs")
+    p.add_argument("--compile-loss", action=argparse.BooleanOptionalAction, default=True,
+                   help="with --compile, include the unchanged loss in the compiled region; "
+                        "--no-compile-loss restores model-only compilation")
     p.add_argument("--compile-mode", choices=("default", "reduce-overhead", "max-autotune",
                                              "max-autotune-no-cudagraphs"), default="default",
                    help="max-autotune-no-cudagraphs tunes kernels without CUDA Graph workspace pools")
@@ -243,6 +329,9 @@ def parse_args(argv=None):
                    help="auto selects NCCL for CUDA, Gloo for CPU; CUDA DDP requires NCCL")
     p.add_argument("--ddp-init-file", type=Path, help=argparse.SUPPRESS)
     p.add_argument("--neg-ratio", type=float, default=0.0, help="empty tiles per positive tile (0 = filament tiles only)")
+    p.add_argument("--annotation-policy", choices=("ratio2", "none"), default="ratio2",
+                   help="training targets: ratio2 keeps the single mask below 2x fragment-union area, "
+                        "otherwise discards it in favor of the fragments; validation stays original")
     p.add_argument("--max-train-tiles", type=int)
     p.add_argument("--max-val-tiles", type=int, help="optional cap; defaults to all selected validation tiles")
     p.add_argument("--max-batches", type=int, help="cap batches per epoch (smoke tests)")
@@ -250,7 +339,10 @@ def parse_args(argv=None):
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--data-fraction", type=data_fraction, default=1.0,
                    help="fraction of train/validation files to use, from 0 (skip) to 1 (all)")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.out_dir is None:
+        args.out_dir = OUTPUT_ROOT / 'runs' / f'unet3plus4_cat4_levels5_ds_tiles256_{args.annotation_policy}'
+    return args
 
 
 def check_optimization_support(args, device):
@@ -318,6 +410,8 @@ def ddp_backend(args, device):
 def train_run(args, device, rank=0, world=1):
     if args.epochs < 1:
         raise ValueError("--epochs must be positive.")
+    if args.deadline_check_steps < 1 or args.profile_steps < 0:
+        raise ValueError("--deadline-check-steps must be positive and --profile-steps nonnegative.")
     if args.max_training_minutes is not None and (not math.isfinite(args.max_training_minutes)
                                                   or args.max_training_minutes <= 0):
         raise ValueError("--max-training-minutes must be a finite positive number.")
@@ -343,10 +437,22 @@ def train_run(args, device, rank=0, world=1):
                         for key in ("train", "val")}}
     train_image_ids = image_ids_for_files(coco, split["train"])
     val_image_ids = image_ids_for_files(coco, split["val"])
-    cache_path = default_cache_path(args.cache_dir, ANNOTATION_PATH, TILE_SIZE)
     if rank == 0:
-        print(json.dumps(build_cache(ANNOTATION_PATH, TRAIN_IMAGES, cache_path, tile_size=TILE_SIZE,
-                                     source_image_ids=train_image_ids + val_image_ids)), flush=True)
+        training_annotation_path, policy_summary = prepare_training_annotations(
+            ANNOTATION_PATH, split['train'], args.cache_dir, args.annotation_policy)
+        (args.out_dir/'annotation_policy.json').write_text(json.dumps(policy_summary, indent=2), encoding='utf-8')
+        print('Training annotation policy:', json.dumps(policy_summary), flush=True)
+    if distributed:
+        dist.barrier()
+    if rank != 0:
+        training_annotation_path, policy_summary = prepare_training_annotations(
+            ANNOTATION_PATH, split['train'], args.cache_dir, args.annotation_policy)
+    cache_path = default_cache_path(args.cache_dir, training_annotation_path, TILE_SIZE,
+                                    dense_image_ids=train_image_ids)
+    if rank == 0:
+        print(json.dumps(build_cache(training_annotation_path, TRAIN_IMAGES, cache_path, tile_size=TILE_SIZE,
+                                     source_image_ids=train_image_ids + val_image_ids,
+                                     dense_image_ids=train_image_ids)), flush=True)
     if distributed:
         dist.barrier()
 
@@ -378,29 +484,43 @@ def train_run(args, device, rank=0, world=1):
     raw_model = raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.Adam(raw_model.parameters(), lr=args.lr,
                                  **({"fused": True} if args.fused_adam else {}))
+    criterion = UNet3PlusLoss() if args.model == "unet3plus" else BCEDiceLoss()
+    compiled_loss = args.compile and args.compile_loss
     # Wrapping DDP before compilation lets Dynamo optimize its gradient buckets.
     # The optimizer keeps the original parameters throughout all epochs.
-    model = (nn.parallel.DistributedDataParallel(raw_model,
-             device_ids=[device.index] if device.type == "cuda" else None) if distributed else raw_model)
+    model = raw_model
+    if compiled_loss:
+        # DataParallel must gather heads BEFORE the scalar loss, so an uneven
+        # final batch retains the same per-tile weighting as the eager path.
+        if not distributed and device.type == "cuda" and torch.cuda.device_count() > 1:
+            model = nn.DataParallel(model)
+        model = ModelWithLoss(model, criterion)
+    if distributed:
+        model = nn.parallel.DistributedDataParallel(
+            model, device_ids=[device.index] if device.type == "cuda" else None)
     if args.compile:
         model = torch.compile(model, mode=args.compile_mode)
     if distributed:
         torch.manual_seed(args.seed + rank)  # independent augmentation streams, shared initial weights
-    if not distributed and device.type == "cuda" and torch.cuda.device_count() > 1:
+    if not compiled_loss and not distributed and device.type == "cuda" and torch.cuda.device_count() > 1:
         model = nn.DataParallel(model)
     if rank == 0:
         print(f"model={args.model} DDP={distributed} world_size={world} global_batch={args.batch_size} "
               f"batch_per_process={args.batch_size // world} compile={args.compile} "
-              f"mode={args.compile_mode if args.compile else 'eager'} fused_adam={args.fused_adam}", flush=True)
+              f"compile_loss={compiled_loss} mode={args.compile_mode if args.compile else 'eager'} "
+              f"fused_adam={args.fused_adam} deadline_check_steps={args.deadline_check_steps}", flush=True)
         if args.compile:
             print("The first compiled batches and new batch shapes may include compilation.", flush=True)
-    criterion = UNet3PlusLoss() if args.model == "unet3plus" else BCEDiceLoss()
     scaler = torch.amp.GradScaler(device.type, enabled=device.type == "cuda")
 
-    meta = {"loss": "per_tile_bce_dice_smooth1_mean_heads" if args.model == "unet3plus" else "legacy_bce_dice",
+    meta = {"annotation_policy": args.annotation_policy, "annotation_policy_metadata": policy_summary,
+            "training_crops": CROP_POLICY,
+            "loss": "per_tile_bce_dice_smooth1_mean_heads" if args.model == "unet3plus" else "legacy_bce_dice",
             "split": split, "neg_ratio": args.neg_ratio, "cache_path": str(cache_path),
+            "mask_rasterizer": RASTERIZER,
             "data_fraction": args.data_fraction, "seed": args.seed,
             "compiled": args.compile, "compile_mode": args.compile_mode if args.compile else None,
+            "compiled_loss": compiled_loss, "deadline_check_steps": args.deadline_check_steps,
             "fused_adam": args.fused_adam, "batch_size": args.batch_size, "lr": args.lr,
             "epochs": args.epochs, "ddp": distributed, "world_size": world,
             "max_training_minutes": args.max_training_minutes,
@@ -418,14 +538,18 @@ def train_run(args, device, rank=0, world=1):
             train_metrics = run_epoch(model, train_loader, criterion, device, optimizer, scaler,
                                       args.max_batches, f"epoch {epoch:02d} train",
                                       distributed=distributed, progress=rank == 0, return_metrics=True,
-                                      deadline=deadline, ensure_batch=epoch == 1)
+                                      deadline=deadline, ensure_batch=epoch == 1,
+                                      deadline_check_steps=args.deadline_check_steps, model_with_loss=compiled_loss,
+                                      profile_trace=(args.out_dir / f"profile_rank{rank}.json"
+                                                     if epoch == 1 and args.profile_steps else None),
+                                      profile_steps=args.profile_steps)
             if train_metrics is None:
                 break
             val_metrics = None
             if rank == 0:
                 val_metrics = run_epoch(raw_model if distributed else model, val_loader, criterion, device,
                                         max_batches=args.max_batches, desc=f"epoch {epoch:02d} val",
-                                        return_metrics=True)
+                                        return_metrics=True, model_with_loss=compiled_loss and not distributed)
             if distributed:
                 # All ranks must make the same best-checkpoint decision.
                 metric_device = device if dist.get_backend() == "nccl" else torch.device("cpu")

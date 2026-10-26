@@ -16,3 +16,11 @@ __pycache__/
 /tests/Good But Not Using No More
 /tests/Failed
 /tests/adaptive_tiling_runs
+dense_run/dense_best.pth
+
+# Reproducible inference study probability caches; retain score tables/notebook.
+/tests/inference_fixes_run/probabilities/
+/tests/inference_fixes_run/new_predictions/
+/tests/inference_fixes_run/notebook_runtime/
+/dense_run
+/eda

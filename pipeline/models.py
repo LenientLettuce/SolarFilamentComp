@@ -198,7 +198,7 @@ class UNet3PlusLoss(nn.Module):
     Eval-mode models return just the primary head, using the same loss recipe.
     """
 
-    def __init__(self, bce_weight=0.5):
+    def __init__(self, bce_weight=0.3):
         super().__init__()
         self.bce_weight = bce_weight
 
@@ -214,6 +214,26 @@ class UNet3PlusLoss(nn.Module):
                 probabilities.sum((1, 2, 3)) + targets.sum((1, 2, 3)) + 1.0)
             losses.append(self.bce_weight * bce.mean() + (1 - self.bce_weight) * (1 - dice).mean())
         return torch.stack(losses).mean()
+
+
+class ModelWithLoss(nn.Module):
+    """Capture forward and the unchanged loss in one compiled training region.
+
+    Only the scalar objective and detached primary logits escape the region;
+    auxiliary heads still contribute all their gradients through the objective.
+    The original model remains accessible for checkpointing and eager validation.
+    """
+
+    def __init__(self, model, criterion):
+        super().__init__()
+        self.model = model
+        self.criterion = criterion
+
+    def forward(self, images, targets):
+        outputs = self.model(images)
+        loss = self.criterion(outputs, targets)
+        primary = outputs[0] if isinstance(outputs, (tuple, list)) else outputs
+        return loss, primary.detach()
 
 
 def build_model(model_type="unet3plus", *, base_ch=4, cat_channels=4, deep_supervision=True, levels=5,

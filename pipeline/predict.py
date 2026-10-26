@@ -1,15 +1,16 @@
-"""Component-guided inference: selected 256 tiles -> three-view mean -> stitched mask.
+"""Seed/body inference: selected + centered 256 tiles, three-view TTA, Hann blending.
 
 CLAHE dark components select the largest 2% by count after rejecting regions
-whose max(x span, y span) exceeds 300 px. Only raw grayscale tiles intersecting
-those components reach the U-Net. Original, horizontal-flip and vertical-flip
+whose max(x span, y span) exceeds 300 px to choose base crops. Raw grayscale
+base and added seed-centered crops reach the U-Net. Original, horizontal-flip and vertical-flip
 probabilities are aligned and averaged. Unselected tiles remain zero; overlapping
-selected tiles are blended with an edge-fading window.
+selected tiles are blended with an edge-fading window. By default, up to 32
+extra crops center independent strong dark seeds and their weaker body support.
+All original and added crops receive positive Hann weights, including stride 256.
+``inference_mode='grid'`` restores the original selection and stitching.
 
-Instances: threshold, optional morphological closing, 8-connected components,
-drop components smaller than ``min_area``. Under Panoptic Quality a wrong
-prediction costs twice as much as a missed one, so ``min_area`` and ``threshold``
-should be tuned with ``pipeline.evaluate``.
+Instances: threshold, optional closing, 8-connected components, area filtering.
+Tune postprocessing against the new inference mode with ``pipeline.evaluate``.
 
     python -m pipeline.predict --checkpoint runs/unet32_tiles256/best_model.pth --out submission.csv
 """
@@ -25,12 +26,14 @@ import numpy as np
 import torch
 from tqdm.auto import tqdm
 
-from pipeline.components import DEFAULT_COMPONENT_FILTER, select_component_mask
+from pipeline.components import DEFAULT_COMPONENT_FILTER, select_component_mask, seed_regions, centered_seed_coords
 from pipeline.data import OUTPUT_ROOT, TEST_IMAGES, TILE_SIZE, data_fraction, fraction_subset, list_images, load_gray
 from pipeline.models import load_checkpoint
 from pipeline.submission import mask_to_counts, validate_submission, write_submission
 
 DEFAULT_POSTPROCESS = {"threshold": 0.5, "min_area": 0, "close_px": 0}
+DEFAULT_INFERENCE_MODE = "seeded"
+DEFAULT_SEED_BUDGET = 32
 
 
 def tile_starts(size: int, tile: int, stride: int) -> list[int]:
@@ -59,9 +62,32 @@ def selected_tile_coords(candidate_mask: np.ndarray, tile=TILE_SIZE, stride=TILE
             if candidate_mask[y:y + tile, x:x + tile].any()]
 
 
+def inference_tile_coords(image, candidate_mask=None, component_filter=None, tile=TILE_SIZE,
+                          stride=TILE_SIZE, inference_mode=DEFAULT_INFERENCE_MODE,
+                          seed_budget=DEFAULT_SEED_BUDGET):
+    """Plan crops from pixels only; shared by scoring coverage and submission.
+
+    An explicit candidate_mask overrides the base selection. Seeded mode can
+    still add independently selected centered crops; use grid for an exact mask override.
+    """
+    if inference_mode not in ("seeded", "grid") or seed_budget < 0:
+        raise ValueError("inference_mode must be seeded/grid and seed_budget nonnegative")
+    if candidate_mask is None:
+        candidate_mask = select_component_mask(image, **(component_filter or {}))
+    candidate_mask = np.asarray(candidate_mask, dtype=bool)
+    if candidate_mask.shape != image.shape:
+        raise ValueError("candidate_mask must have the same shape as image")
+    coords = selected_tile_coords(candidate_mask, tile, stride)
+    if inference_mode == "seeded" and seed_budget:
+        _, _, groups = seed_regions(image)
+        coords += centered_seed_coords(image.shape, groups, coords, seed_budget, tile)
+    return coords
+
+
 @torch.inference_mode()
 def predict_probability(model, image: np.ndarray, device="cpu", tile=TILE_SIZE, stride=TILE_SIZE,
-                        batch_size=8, tta=True, candidate_mask=None, component_filter=None) -> np.ndarray:
+                        batch_size=8, tta=True, candidate_mask=None, component_filter=None,
+                        inference_mode=DEFAULT_INFERENCE_MODE, seed_budget=DEFAULT_SEED_BUDGET) -> np.ndarray:
     """Selected-tile probabilities stitched to the original shape (float32).
 
     ``tta=True`` averages exactly three aligned sigmoid predictions per tile.
@@ -70,12 +96,8 @@ def predict_probability(model, image: np.ndarray, device="cpu", tile=TILE_SIZE, 
     """
     if image.ndim != 2 or batch_size <= 0:
         raise ValueError("image must be 2-D and batch_size must be positive")
-    if candidate_mask is None:
-        candidate_mask = select_component_mask(image, **(component_filter or {}))
-    candidate_mask = np.asarray(candidate_mask, dtype=bool)
-    if candidate_mask.shape != image.shape:
-        raise ValueError("candidate_mask must have the same shape as image")
-    coords = selected_tile_coords(candidate_mask, tile, stride)
+    coords = inference_tile_coords(image, candidate_mask, component_filter, tile, stride,
+                                  inference_mode, seed_budget)
     device = torch.device(device)
     height, width = image.shape
     total = np.zeros((height, width), dtype=np.float32)
@@ -83,7 +105,7 @@ def predict_probability(model, image: np.ndarray, device="cpu", tile=TILE_SIZE, 
         return total
     model.eval()
     pixels = torch.tensor(image, dtype=torch.float32).div_(255.0)  # same scaling as CachedFilamentTileDataset
-    window = blend_window(tile, stride)
+    window = blend_window(tile, max(1, tile//2) if inference_mode == "seeded" else stride)
     weight = np.zeros((height, width), dtype=np.float32)
     for i in range(0, len(coords), batch_size):
         chunk = coords[i:i + batch_size]
@@ -111,12 +133,14 @@ def probability_to_instances(prob: np.ndarray, threshold=0.5, min_area=0, close_
 
 
 def predict_counts(model, paths, device, postprocess=DEFAULT_POSTPROCESS, stride=TILE_SIZE, tta=True,
-                   component_filter=None):
+                   component_filter=None, inference_mode=DEFAULT_INFERENCE_MODE,
+                   seed_budget=DEFAULT_SEED_BUDGET):
     """``{image_stem: [RLE counts, ...]}`` for every image path."""
     result = {}
     for path in tqdm(paths, desc="predict"):
         prob = predict_probability(model, load_gray(path), device, stride=stride, tta=tta,
-                                   component_filter=component_filter)
+                                   component_filter=component_filter, inference_mode=inference_mode,
+                                   seed_budget=seed_budget)
         result[Path(path).stem] = [mask_to_counts(m) for m in probability_to_instances(prob, **postprocess)]
     return result
 
@@ -133,6 +157,9 @@ def main(argv=None):
     p.add_argument("--stride", type=int, help="defaults to saved validation stride, otherwise 256")
     p.add_argument("--tta", action=argparse.BooleanOptionalAction, default=None,
                    help="three-view averaging (default: saved validation setting, otherwise enabled)")
+    p.add_argument("--inference-mode", choices=("seeded", "grid"),
+                   help="default: saved mode, otherwise seeded (original + up to 32 centered crops)")
+    p.add_argument("--seed-budget", type=int, help="maximum added crops; default saved budget or 32")
     args = p.parse_args(argv)
     if args.data_fraction == 0:
         print("Prediction skipped: data fraction is 0.")
@@ -150,11 +177,14 @@ def main(argv=None):
             raise ValueError("Re-run validation for the current 256-pixel pipeline")
     stride = args.stride if args.stride is not None else settings.get("stride", TILE_SIZE)
     tta = args.tta if args.tta is not None else settings.get("tta", True)
+    inference_mode = args.inference_mode or settings.get("inference_mode", DEFAULT_INFERENCE_MODE)
+    seed_budget = args.seed_budget if args.seed_budget is not None else settings.get("seed_budget", DEFAULT_SEED_BUDGET)
     component_filter = settings.get("component_filter", DEFAULT_COMPONENT_FILTER)
     if component_filter.get("top_percent") != DEFAULT_COMPONENT_FILTER["top_percent"]:
         raise ValueError("Re-run validation with the current top-2% component filter before submission.")
     paths = fraction_subset(list_images(args.images), args.data_fraction, args.seed)
-    predictions = predict_counts(model, paths, device, postprocess, stride, tta, component_filter)
+    predictions = predict_counts(model, paths, device, postprocess, stride, tta, component_filter,
+                                 inference_mode=inference_mode, seed_budget=seed_budget)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     rows = write_submission(predictions, args.out)
     summary = validate_submission(args.out, [path.stem for path in paths])

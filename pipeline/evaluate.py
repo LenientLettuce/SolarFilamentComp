@@ -46,7 +46,8 @@ from pipeline.data import (
     load_or_make_split,
 )
 from pipeline.models import load_checkpoint
-from pipeline.predict import TILE_SIZE, predict_probability, probability_to_instances, selected_tile_coords
+from pipeline.predict import (TILE_SIZE, predict_probability, probability_to_instances,
+                              inference_tile_coords, DEFAULT_INFERENCE_MODE, DEFAULT_SEED_BUDGET)
 
 IOU_THRESHOLD = 0.5
 RELATION_OVERLAP = 0.5
@@ -146,6 +147,8 @@ def main(argv=None):
     p.add_argument("--min-areas", type=int, nargs="+", default=[25, 50, 100, 200, 400, 800])
     p.add_argument("--close-px", type=int, nargs="+", default=[0, 2])
     p.add_argument("--stride", type=int, default=TILE_SIZE)
+    p.add_argument("--inference-mode", choices=("seeded", "grid"), default=DEFAULT_INFERENCE_MODE)
+    p.add_argument("--seed-budget", type=int, default=DEFAULT_SEED_BUDGET)
     p.add_argument("--examples", type=int, default=3, help="maximum examples in each best/average/worst gallery")
     p.add_argument("--tta", action=argparse.BooleanOptionalAction, default=True,
                    help="average original, horizontal-flip and vertical-flip predictions (default: enabled)")
@@ -171,7 +174,8 @@ def main(argv=None):
         for name in tqdm(files, desc="validation probabilities"):
             image = load_gray(TRAIN_IMAGES / name)
             candidate = select_component_mask(image, **DEFAULT_COMPONENT_FILTER)
-            coords = selected_tile_coords(candidate, stride=args.stride)
+            coords = inference_tile_coords(image, candidate, stride=args.stride,
+                                          inference_mode=args.inference_mode, seed_budget=args.seed_budget)
             coverage = np.zeros_like(candidate)
             for y, x in coords:
                 coverage[y:y + TILE_SIZE, x:x + TILE_SIZE] = True
@@ -180,7 +184,9 @@ def main(argv=None):
             # the threshold and disagree with submission's float32 probabilities.
             probability_path = Path(temporary) / f"{len(prob_maps):06d}.npy"
             np.save(probability_path, predict_probability(model, image, device, stride=args.stride,
-                                                           tta=args.tta, candidate_mask=candidate))
+                                                           tta=args.tta, candidate_mask=candidate,
+                                                           inference_mode=args.inference_mode,
+                                                           seed_budget=args.seed_budget))
             prob_maps[name] = np.load(probability_path, mmap_mode="r")
             resources.callback(prob_maps[name]._mmap.close)
 
@@ -191,6 +197,7 @@ def main(argv=None):
                        "close_px": int(best.close_px), "val_pq": float(best.pq), "val_files": len(files),
                        "stride": args.stride, "tta": args.tta, "tile_size": TILE_SIZE,
                        "component_filter": dict(DEFAULT_COMPONENT_FILTER),
+                       "inference_mode": args.inference_mode, "seed_budget": args.seed_budget,
                        "data_fraction": args.data_fraction, "seed": args.seed}
         (out_dir / "best_postprocess.json").write_text(json.dumps(postprocess, indent=2))
 

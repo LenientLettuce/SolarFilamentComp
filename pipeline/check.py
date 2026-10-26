@@ -91,7 +91,7 @@ def check_selected_tiles_and_three_predictions():
     candidate[40:50, 300:310] = True  # same tile: no duplicate model inputs
     assert selected_tile_coords(candidate) == [(0, 256)]
     model = SpatialModel()
-    prob = predict_probability(model, image, candidate_mask=candidate)
+    prob = predict_probability(model, image, candidate_mask=candidate, inference_mode="grid")
     assert len(model.seen) == 3
     pixels = torch.tensor(image[:256, 256:], dtype=torch.float32)[None, None] / 255
     assert torch.equal(model.seen[0], pixels)
@@ -128,7 +128,7 @@ def check_clahe_selection_and_submission():
     candidate = select_component_mask(image)
     coords = selected_tile_coords(candidate)
     assert 0 < len(coords) < 64
-    prob = predict_probability(Echo(), image, candidate_mask=candidate)
+    prob = predict_probability(Echo(), image, candidate_mask=candidate, inference_mode="grid")
     expected = np.zeros_like(prob)
     for y, x in coords:
         expected[y:y + 256, x:x + 256] = image[y:y + 256, x:x + 256] / 255
@@ -157,7 +157,7 @@ def check_small_training():
         for i, name in enumerate(("train.png", "val.png"), start=1):
             Image.fromarray(np.full((512, 512), 120, np.uint8)).save(images / name)
             coco["images"].append({"id": i, "file_name": name, "height": 512, "width": 512})
-            coco["annotations"].append({"image_id": i, "segmentation": [[250, 20, 270, 20, 270, 35, 250, 35]]})
+            coco["annotations"].append({"id": i, "image_id": i, "segmentation": [[250, 20, 270, 20, 270, 35, 250, 35]]})
         annotations = root / "annotations.json"
         annotations.write_text(json.dumps(coco))
         split = {"train": ["train.png"], "val": ["val.png"]}
@@ -172,11 +172,11 @@ def check_small_training():
         assert checkpoint["tile_size"] == 256 and checkpoint["neg_ratio"] == 0
         assert np.isfinite(checkpoint["val_dice"])
         assert len(opened) == 2 and all(dataset._connection is None for dataset in opened)
-        cache = default_cache_path(root / "cache", annotations, tile_size=256)
+        cache = Path(checkpoint['cache_path'])
         assert cache != default_cache_path(root / "cache", annotations, tile_size=512)
-        assert len(sample_ids_for_source_images(cache, [1])) == 4  # two empty tiles remain only in cache
+        assert len(sample_ids_for_source_images(cache, [1])) == 5  # grid plus one containing crop
         ids = train.tile_sample_ids(cache, [1], 0, np.random.default_rng(0))
-        assert len(ids) == 2
+        assert len(ids) == 3
         dataset = CachedFilamentTileDataset(cache, ids)
         try:
             for tile, mask in dataset:
@@ -388,7 +388,7 @@ def check_fraction_training_cache():
         coco = {"images": [], "annotations": []}
         for i, name in enumerate(split["train"] + split["val"], 1):
             coco["images"].append({"id": i, "file_name": name, "height": 256, "width": 256})
-            coco["annotations"].append({"image_id": i, "segmentation": [[10, 10, 20, 10, 20, 20, 10, 20]]})
+            coco["annotations"].append({"id": i, "image_id": i, "segmentation": [[10, 10, 20, 10, 20, 20, 10, 20]]})
             if name in chosen:
                 Image.fromarray(np.full((256, 256), 120, np.uint8)).save(images / name)
         annotations = root / "annotations.json"
@@ -405,7 +405,7 @@ def check_fraction_training_cache():
         checkpoint = torch.load(best, map_location="cpu", weights_only=False)
         assert checkpoint["data_fraction"] == 0.5 and checkpoint["seed"] == 17
         assert checkpoint["split"] == selected
-        cache = default_cache_path(root / "cache", annotations, tile_size=256)
+        cache = Path(checkpoint['cache_path'])
         for item in coco["images"]:
             assert bool(sample_ids_for_source_images(cache, [item["id"]])) == (item["file_name"] in chosen)
 
@@ -433,6 +433,7 @@ def check_saved_inference_settings():
         assert settings["val_pq"] == 1.0
         assert settings["data_fraction"] == 0.25 and settings["seed"] == 17 and settings["val_files"] == 1
         assert settings["tile_size"] == 256 and settings["tta"] is True
+        assert settings["inference_mode"] == "seeded" and settings["seed_budget"] == 32
         assert settings["component_filter"]["max_span"] == 300
         assert validation_predict.call_args.kwargs["stride"] == 128
         assert validation_predict.call_args.kwargs["tta"] is True
@@ -448,6 +449,8 @@ def check_saved_inference_settings():
         assert arguments[1] == data.fraction_subset(test_paths, 0.2, 17)
         assert arguments[4:6] == (128, True)
         assert arguments[6] == settings["component_filter"]
+        assert submission_predict.call_args.kwargs["inference_mode"] == settings["inference_mode"]
+        assert submission_predict.call_args.kwargs["seed_budget"] == settings["seed_budget"]
 
 
 def check_instances():

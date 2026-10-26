@@ -135,3 +135,79 @@ def select_component_mask(image: np.ndarray, **overrides) -> np.ndarray:
     minimum_area = max(8, int(round(gray.size * config["min_area_fraction"])))
     keep_ids = largest_component_ids(areas, spans, minimum_area, config["max_span"], config["top_percent"])
     return np.isin(labels, keep_ids)
+
+
+def seed_regions(image):
+    """High-contrast seeds reconstruct their weaker connected dark body.
+
+    No top-percent ranking, maximum-span rejection, or fixed limb erosion.
+    The raw uint8 image still reaches the model unchanged except for /255.
+    Components determine windows, never the final segmentation mask.
+    """
+    gray = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(image)
+    smooth = cv2.GaussianBlur(image, (0, 0), 5)
+    _, disk = cv2.threshold(smooth, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(disk, connectivity=8)
+    if n <= 1:
+        return np.zeros_like(image, bool), np.zeros_like(image, bool), []
+    disk = lab == 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+    disk = cv2.morphologyEx(disk.astype('uint8'), cv2.MORPH_CLOSE,
+                           cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))).astype(bool)
+    response = cv2.subtract(cv2.GaussianBlur(gray, (0, 0), 18), gray)
+    values = response[disk]
+    otsu, _ = cv2.threshold(values.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    high = max(float(otsu), float(np.percentile(values, 98)))
+    low = min(high, max(float(otsu) * .5, float(np.percentile(values, 90))))
+    strong = (response >= high) & (response > 0) & disk
+    weak = (response >= low) & (response > 0) & disk
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(strong.astype('uint8'), connectivity=8)
+    ids = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] >= 12)
+    strong &= np.isin(labels, ids[ids != 0])
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(weak.astype('uint8'), connectivity=8)
+    keep = np.unique(labels[strong]); keep = keep[keep != 0]
+    support = weak & np.isin(labels, keep)
+    groups = []
+    for ident in keep:
+        x, y, w, h, area = map(int, stats[ident])
+        patch = labels[y:y+h, x:x+w] == ident
+        yy, xx = np.nonzero(patch & strong[y:y+h, x:x+w])
+        # Center on actual seeds rather than the center of a potentially long box.
+        groups.append(dict(y=y, x=x, h=h, w=w, area=area,
+                           centers=list(zip((yy+y).tolist(), (xx+x).tolist())),
+                           strength=float(response[y:y+h, x:x+w][patch].sum())))
+    return strong, support, sorted(groups, key=lambda g: -g['strength'])
+
+
+def centered_seed_coords(shape, groups, known=(), budget=32, tile=256):
+    """Bounded native 256 crops with 64px halo around seed/body locations.
+
+    First cover distinct groups, then long-group seeds. Avoid wasting requests
+    when an existing view already contains the point in its central 128 square.
+    """
+    if budget < 0 or tile < 4 or min(shape) < tile:
+        raise ValueError("budget must be nonnegative and image sides must fit the tile")
+    if budget == 0:
+        return []
+    margin = tile//4
+    selected = []; known = set(known)
+    queues = []
+    for g in groups:
+        points = np.asarray(g['centers'])
+        # Deterministic spatial order, bounded work even for huge regions.
+        points = points[np.lexsort((points[:, 1], points[:, 0]))]
+        indices = np.unique(np.linspace(0, len(points)-1, min(16, len(points))).astype(int))
+        median = points[len(points)//2]
+        queues.append([median.tolist()] + points[indices].tolist())
+    for depth in range(17):
+        for points in queues:
+            if depth >= len(points):
+                continue
+            y, x = points[depth]
+            if any(yy+margin <= y < yy+tile-margin and xx+margin <= x < xx+tile-margin for yy, xx in known | set(selected)):
+                continue
+            coord = (int(np.clip(y-tile//2, 0, shape[0]-tile)), int(np.clip(x-tile//2, 0, shape[1]-tile)))
+            if coord not in known and coord not in selected:
+                selected.append(coord)
+                if len(selected) >= budget:
+                    return selected
+    return selected

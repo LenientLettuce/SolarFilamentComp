@@ -1,8 +1,8 @@
 """Persistent, lazy tile cache for the MAGFiLO training data.
 
 The SQLite database is both the manifest (sample_id -> row) and the payload store.
-Only one source image and mask are decoded while building, and only one tile is
-decompressed by a Dataset worker at a time.
+Only one source image/drawing is decoded while building (including its instance
+masks for dense crop planning), and one tile is decompressed per Dataset read.
 """
 
 from __future__ import annotations
@@ -18,21 +18,23 @@ from typing import Callable, Iterable, Sequence
 
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
+from PIL import Image
+from pycocotools import mask as mask_utils
 from torch.utils.data import Dataset
+from pipeline.crops import CROP_POLICY, DenseCropPlanner
 
 try:
     import cv2
 
     cv2.setNumThreads(0)
-except ImportError:  # Pillow keeps the cache builder usable in minimal environments.
+except ImportError:
     cv2 = None
 
 
 CACHE_SCHEMA_VERSION = 1
 DEFAULT_TILE_SIZE = 256
 CODEC = "zlib-uint8-v1"
-RASTERIZER = "opencv-fillpoly-v1" if cv2 is not None else "pillow-polygon-v1"
+RASTERIZER = "pycocotools-coco-v1"
 
 
 def _sha256_file(path: Path) -> str:
@@ -43,10 +45,11 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def preprocessing_config(annotation_path: str | Path, tile_size: int = DEFAULT_TILE_SIZE) -> dict:
+def preprocessing_config(annotation_path: str | Path, tile_size: int = DEFAULT_TILE_SIZE,
+                         *, dense_image_ids: Iterable[str] = ()) -> dict:
     """Return all metadata that changes the bytes stored in the cache."""
     annotation_path = Path(annotation_path)
-    return {
+    config = {
         "schema_version": CACHE_SCHEMA_VERSION,
         "annotation_sha256": _sha256_file(annotation_path),
         "tile_size": int(tile_size),
@@ -57,6 +60,10 @@ def preprocessing_config(annotation_path: str | Path, tile_size: int = DEFAULT_T
         "rasterizer": RASTERIZER,
         "codec": CODEC,
     }
+    dense_ids = sorted(set(map(str, dense_image_ids)))
+    if dense_ids:
+        config['training_crops'] = {**CROP_POLICY, 'source_image_ids': dense_ids}
+    return config
 
 
 def config_hash(config: dict) -> str:
@@ -65,10 +72,11 @@ def config_hash(config: dict) -> str:
 
 
 def default_cache_path(
-    cache_dir: str | Path, annotation_path: str | Path, tile_size: int = DEFAULT_TILE_SIZE
+    cache_dir: str | Path, annotation_path: str | Path, tile_size: int = DEFAULT_TILE_SIZE,
+    *, dense_image_ids: Iterable[str] = (),
 ) -> Path:
     """Choose a deterministic cache filename for this annotation/configuration."""
-    signature = config_hash(preprocessing_config(annotation_path, tile_size))[:16]
+    signature = config_hash(preprocessing_config(annotation_path, tile_size, dense_image_ids=dense_image_ids))[:16]
     return Path(cache_dir) / f"filament_tiles_{signature}.sqlite3"
 
 
@@ -132,24 +140,30 @@ def _connect_for_build(cache_path: Path) -> sqlite3.Connection:
     return connection
 
 
-def _rasterize_mask(width: int, height: int, annotations: Sequence[dict]) -> np.ndarray:
-    if cv2 is not None:
-        mask = np.zeros((height, width), dtype=np.uint8)
-        for annotation in annotations:
-            for polygon in annotation.get("segmentation", []):
-                points = np.asarray(polygon, dtype=np.int32).reshape(-1, 2)
-                if len(points) >= 3:
-                    cv2.fillPoly(mask, [points], 1)
-        return mask
+def rasterize_segmentation(segmentation, height: int, width: int) -> np.ndarray:
+    """Canonical COCO polygon/RLE mask; preserve fractional coordinates and holes."""
+    if isinstance(segmentation, list):
+        if not segmentation:
+            return np.zeros((height, width), dtype=np.uint8)
+        rle = mask_utils.merge(mask_utils.frPyObjects(segmentation, height, width))
+    elif isinstance(segmentation["counts"], list):
+        rle = mask_utils.frPyObjects(segmentation, height, width)
+    else:
+        rle = dict(segmentation)
+        if isinstance(rle["counts"], str):
+            rle["counts"] = rle["counts"].encode("ascii")
+    mask = mask_utils.decode(rle)
+    if mask.shape != (height, width):
+        raise ValueError("COCO segmentation dimensions disagree with the image")
+    return mask.astype(np.uint8)
 
-    mask_image = Image.new("L", (width, height), 0)
-    draw = ImageDraw.Draw(mask_image)
+
+def _rasterize_mask(width: int, height: int, annotations: Sequence[dict]) -> np.ndarray:
+    """Union instances within one drawing, using the same rasterizer as scoring."""
+    mask = np.zeros((height, width), dtype=np.uint8)
     for annotation in annotations:
-        for polygon in annotation.get("segmentation", []):
-            values = np.asarray(polygon, dtype=np.int32).reshape(-1, 2)
-            if len(values) >= 3:
-                draw.polygon([tuple(point) for point in values], fill=1)
-    return np.asarray(mask_image, dtype=np.uint8)
+        mask |= rasterize_segmentation(annotation.get("segmentation", []), height, width)
+    return mask
 
 
 def _is_complete_source(
@@ -187,6 +201,8 @@ def build_cache(
     tile_size: int = DEFAULT_TILE_SIZE,
     compression_level: int = 3,
     source_image_ids: Iterable[str] | None = None,
+    *,
+    dense_image_ids: Iterable[str] = (),
 ) -> dict:
     """Sequentially build or resume a persistent tile cache.
 
@@ -194,6 +210,8 @@ def build_cache(
     source file size and modification time still match are skipped.
     ``source_image_ids`` restricts decoding/building to the selected drawings.
     Subsets share the same cache; later larger runs can fill in missing sources.
+    ``dense_image_ids`` adds annotation-guided crops only to those drawings.
+    Pass policy-adjusted annotations so crop planning uses the final targets.
     """
     annotation_path = Path(annotation_path).resolve()
     images_dir = Path(images_dir).resolve()
@@ -203,7 +221,8 @@ def build_cache(
     if not 0 <= compression_level <= 9:
         raise ValueError("compression_level must be between 0 and 9")
 
-    config = preprocessing_config(annotation_path, tile_size)
+    dense_image_ids = set(map(str, dense_image_ids))
+    config = preprocessing_config(annotation_path, tile_size, dense_image_ids=dense_image_ids)
     signature = config_hash(config)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -256,6 +275,14 @@ def build_cache(
             expected_tiles = rows * cols
             source_key = _source_key(source_image_id, source_file)
 
+            # Dense counts vary by drawing. The content-addressed configuration
+            # fixes annotation geometry, policy and training scope for this cache.
+            if source_image_id in dense_image_ids:
+                previous = connection.execute('SELECT expected_tiles FROM sources WHERE source_key = ?',
+                                              (source_key,)).fetchone()
+                if previous:
+                    expected_tiles = previous[0]
+
             if _is_complete_source(
                 connection, source_key, stat.st_size, stat.st_mtime_ns, expected_tiles
             ):
@@ -273,6 +300,21 @@ def build_cache(
                     f"actual={current_image.shape[::-1]}, annotated={(width, height)}"
                 )
             mask = _rasterize_mask(width, height, annotations_by_image[source_image_id])
+            coords = [(y, x) for y in range(0, rows * tile_size, tile_size)
+                      for x in range(0, cols * tile_size, tile_size)]
+            if source_image_id in dense_image_ids:
+                instances = []
+                for annotation in annotations_by_image[source_image_id]:
+                    instance = rasterize_segmentation(annotation.get('segmentation', []), height, width)
+                    ys, xs = np.nonzero(instance)
+                    if len(ys):
+                        instances.append(dict(mask=instance, area=int(instance.sum()),
+                            box=(int(ys.min()), int(xs.min()), int(ys.max()+1), int(xs.max()+1))))
+                selected, _ = DenseCropPlanner(tile=tile_size).training_coords(instances, mask)
+                # Keep empty grid tiles available for the existing neg_ratio opt-in.
+                coords = sorted(set(coords) | set(selected))
+                del instances
+            expected_tiles = len(coords)
 
             with connection:
                 connection.execute("DELETE FROM sources WHERE source_key = ?", (source_key,))
@@ -295,33 +337,33 @@ def build_cache(
                     ),
                 )
                 rows_to_insert = []
-                for row in range(rows):
-                    y = row * tile_size
-                    for col in range(cols):
-                        x = col * tile_size
-                        image_tile = np.ascontiguousarray(
-                            current_image[y : y + tile_size, x : x + tile_size]
+                for y, x in coords:
+                    row, col = y // tile_size, x // tile_size
+                    image_tile = np.ascontiguousarray(
+                        current_image[y : y + tile_size, x : x + tile_size]
+                    )
+                    mask_tile = np.ascontiguousarray(mask[y : y + tile_size, x : x + tile_size])
+                    positive_pixels = int(mask_tile.sum())
+                    rows_to_insert.append(
+                        (
+                            _sample_id(source_image_id, source_file, y, x, tile_size)
+                            if source_image_id in dense_image_ids else
+                            _sample_id(source_image_id, source_file, row, col, tile_size),
+                            source_key,
+                            source_image_id,
+                            source_file,
+                            row,
+                            col,
+                            y,
+                            x,
+                            tile_size,
+                            tile_size,
+                            int(positive_pixels > 0),
+                            positive_pixels,
+                            sqlite3.Binary(zlib.compress(image_tile.tobytes(), compression_level)),
+                            sqlite3.Binary(zlib.compress(mask_tile.tobytes(), compression_level)),
                         )
-                        mask_tile = np.ascontiguousarray(mask[y : y + tile_size, x : x + tile_size])
-                        positive_pixels = int(mask_tile.sum())
-                        rows_to_insert.append(
-                            (
-                                _sample_id(source_image_id, source_file, row, col, tile_size),
-                                source_key,
-                                source_image_id,
-                                source_file,
-                                row,
-                                col,
-                                y,
-                                x,
-                                tile_size,
-                                tile_size,
-                                int(positive_pixels > 0),
-                                positive_pixels,
-                                sqlite3.Binary(zlib.compress(image_tile.tobytes(), compression_level)),
-                                sqlite3.Binary(zlib.compress(mask_tile.tobytes(), compression_level)),
-                            )
-                        )
+                    )
                 connection.executemany(
                     """
                     INSERT INTO samples(

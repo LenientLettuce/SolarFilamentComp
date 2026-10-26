@@ -1,5 +1,35 @@
 # Run Pipeline.ipynb on Kaggle
 
+Training now defaults to the tested **2× annotation policy** (`--annotation-policy ratio2`).
+Below 2× single-mask / fragment-union area, retain the single mask. At exactly
+2× and above, discard the whole mask and retain the original smaller fragments.
+The chosen masks replace the disputed group in each participating training drawing;
+no new bridges or hulls are painted. Original validation/test annotations and PQ
+scoring stay unchanged. Matching, three-rater conflict handling and candidate
+selection are the same as the standalone comparison notebook. Conflicting
+three-rater choices are left unchanged and included in the audit.
+
+Include **`annotation_policy.py`** in the pipeline ZIP. Training writes a derived
+annotation JSON and `audit.csv` under `CACHE_DIR/annotation_policy/<signature>/`;
+the original dataset JSON is never overwritten. The signature includes original
+annotations, policy version and selected training filenames, so a changed split
+or policy gets a separate cache. `annotation_policy.json` in the run directory
+and checkpoint metadata record provenance and the audit location. Run names and
+notebook checkpoint checks prevent silently reusing original-label checkpoints.
+Training now retains positive 256×256 grid crops and adds annotation-guided crops
+from the dense notebook: 128-pixel walks along large instances, capped at three
+views including the anchor, plus up to two containing checkpoints for small
+instances clipped by grid boundaries. All walk views are retained and coordinates
+are deduplicated per drawing. Every crop uses the full drawing-union target after
+the 2× policy. Validation retains original masks and fixed grid crops; inference
+continues to use the configured image-only seeded mode. The cache signature
+includes crop settings and training drawing IDs, and notebook run names/checkpoint
+guards prevent reuse of grid-only training. Include **`crops.py`** in the ZIP.
+
+Set `ANNOTATION_POLICY="none"` in the notebook or `--annotation-policy none` on
+the CLI to use original targets. This policy does not impose the ablation's
+equal-sample cap on normal training: ordinary positive-tile sampling is retained.
+
 1. ZIP this entire `pipeline/` folder, including `cache.py`, `metrics.py`, and
    `report.py`. Both a ZIP containing `pipeline/...` and a ZIP of its contents work.
 2. Upload the ZIP as a private Kaggle dataset. Attach that dataset and the MAGFiLO
@@ -10,8 +40,13 @@
    partial submission. Set the model, epoch and batch settings in the same cell.
 5. Set `MAX_TRAINING_MINUTES` (default `60`, or `None` for no runtime budget).
    Split/cache preparation is excluded. Model setup, compilation, training and
-   validation count. A batch already running, final validation and checkpoint
-   saving can exceed the soft deadline. At least one optimizer batch runs.
+   validation count. `DEADLINE_CHECK_STEPS=16` checks the budget on the same
+   completed-step schedule on every rank, with a check immediately after the
+   guaranteed first batch. Up to N batches (including compilation during those
+   batches), final validation and saving can exceed the soft deadline. Set N=1
+   for the original cadence. Checks finish queued work on the current CUDA
+   stream before sampling the clock; DDP then shares one stop decision.
+   At least one optimizer batch runs.
    Partial final epochs are validated; downstream stages load `best_model.pth`,
    selected by mean validation-tile Dice, rather than the last checkpoint.
 
@@ -41,6 +76,43 @@ on the target GPU. Epoch logs/history now report peak allocated and reserved
 GPU memory; DDP reports the maximum across workers for each phase. CPU runs
 record zero. A sampled GPU-usage reading can miss a transient training peak.
 
+`COMPILE_LOSS=True` (CLI `--compile-loss`, effective only with `--compile`)
+compiles forward and the unchanged loss together. Only scalar loss and detached
+primary logits leave that region; all auxiliary gradients, float32 reductions,
+per-tile Dice smoothing of 1 and equal head weights are preserved. DDP wraps the
+complete training module before compilation. The optimizer and saved weights
+still use the original model. Set `COMPILE_LOSS=False` / `--no-compile-loss` to
+compare model-only compilation. Larger regions can cost more compilation time
+and memory; measure steady-state epoch times and peaks. Notebook run folders
+and checkpoint checks distinguish these configurations.
+
+Metrics cover every tile and accumulate on device. Rank-zero progress copies
+two values at most every five seconds; final totals and memory peaks transfer
+together after epoch reductions. TP and foreground areas derive FP/FN/TN with
+three mask reductions instead of four Boolean combinations. Float32 sigmoid is
+retained at threshold 0.5 because tiny negative logits can round to 0.5, changing
+the hard mask if replaced with `logits >= 0`.
+
+For profiling, set `PROFILE_STEPS=8` (CLI `--profile-steps 8`). The first epoch
+writes `profile_rank<N>.json` Chrome traces and `.summary.json` operation tables
+under the run directory. Named regions separate deadline checks, forward/loss,
+backward/optimizer and metrics; tables include scalar extraction, `contiguous`,
+`clone`, `copy_` and `_to_copy`. Inspect trace call sites to distinguish gradient
+layout copies from unrelated transfers before changing channels-last. Compare
+the loss switch and deadline intervals using identical model/batch/compile
+settings. First-step traces include compilation and profiling overhead; use
+`PROFILE_STEPS=0` and later epochs for ordinary timing. Profiling does not repeat
+batches or reduce metric coverage.
+
+A local synthetic comparison on an RTX 4060 (PyTorch 2.13.0+cu132, batch 2,
+256x256 tiles, five-level base/cat-4 UNet3Plus, deep supervision, FP16 AMP,
+channels-last, fused Adam, default compile mode) measured 34.2 ms/step for
+model-only compilation and 27.9 ms/step for forward plus loss. Peak allocated
+memory was 0.0918 versus 0.0911 GiB, essentially unchanged. These are 12 timed
+steps after three setup steps in separate processes, excluding compilation,
+I/O and profiling. This single synthetic comparison does not establish full-run
+speed or an OOM fix; compare the actual training workload with the controls above.
+
 For an additional experiment retaining CUDA Graphs, PyTorch's native allocator
 supports `graph_capture_record_stream_reuse:True` in `PYTORCH_CUDA_ALLOC_CONF`.
 Set it before importing PyTorch in a fresh kernel (append it to any existing
@@ -59,13 +131,28 @@ training curves, confusion/distribution plots, and best/typical/worst prediction
 and error-detail galleries. Typical examples are closest to median image Dice.
 Test labels are unavailable, so scored diagnostics use validation data.
 
-The inference gate retains the largest `ceil(0.02 * eligible_component_count)`
-components by area. Re-run validation before using an older postprocessing JSON;
-submission rejects settings with an older component percentage.
+Training and validation masks use canonical COCO rasterization, including
+fractional polygons and COCO RLE. Rasterizer metadata separates new caches from
+OpenCV caches. `Pipeline.ipynb` uses a `_coco_v1` run suffix and checks checkpoint
+target metadata. Existing checkpoints are not retrained automatically.
+
+Inference defaults to `--inference-mode seeded --seed-budget 32 --tta`: retain
+the original top-2% component-selected base crops, add up to 32 crops centered
+on independent dark seeds/body support, average original/horizontal/vertical
+predictions, then Hann-blend every crop (also at stride 256). Input remains raw
+grayscale /255. No confidence cutoff or boundary erosion is introduced.
+Use `--inference-mode grid` for the original selection/blending.
+Validation shares the crop planner with predictions and coverage diagnostics;
+its postprocessing JSON saves mode/budget for submission to reuse. Older JSONs
+without mode/budget use seeded/32 defaults; revalidate their thresholds for
+this inference or select grid for a legacy comparison.
 
 Checks from the repository:
 
 ```text
 python -m pipeline.check
 python -m unittest discover -s tests -p test_pipeline_runtime_reporting.py -v
+python -m pytest tests/test_pipeline_training_optimizations.py -q
+# Optional real CUDA/Inductor validation (set FILAMENT_TEST_CUDA=1 first):
+python -m pytest tests/test_pipeline_training_optimizations.py -k cuda_inductor -q
 ```
