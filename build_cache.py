@@ -17,7 +17,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cache-dir", type=Path, default=Path("cache"))
     parser.add_argument("--cache-path", type=Path)
     parser.add_argument("--tile-size", type=int, default=DEFAULT_TILE_SIZE)
-    parser.add_argument("--compression-level", type=int, default=3)
+    parser.add_argument("--compression-level", type=int, default=3,
+                        help="zlib compression level for images only; masks store COCO RLE directly")
     parser.add_argument("--annotation-policy", choices=("ratio2", "none"), default="ratio2")
     parser.add_argument("--split-path", type=Path, default=Path("splits/split_by_file.json"),
                         help="training filenames to which the annotation policy applies")

@@ -24,3 +24,4 @@ dense_run/dense_best.pth
 /tests/inference_fixes_run/notebook_runtime/
 /dense_run
 /eda
+/efficiency_study

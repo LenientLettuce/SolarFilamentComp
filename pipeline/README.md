@@ -1,5 +1,38 @@
 # Run Pipeline.ipynb on Kaggle
 
+New UNet3Plus training uses **projection before upsampling** from the projection
+comparison notebook. Each upsampling path applies its existing Conv/BatchNorm/ReLU
+on the source grid, then bilinearly resizes the projected features. Pooling paths
+still pool before projection. Set `FUSION_ORDER="resize_first"` in `Pipeline.ipynb`
+or `--fusion-order resize_first` on the CLI for the original decoder.
+Checkpoints record `fusion_order`, and evaluation/submission reconstruct it
+automatically. Checkpoints without this field retain resize-first behavior.
+New run folders include the order, and notebook reuse checks enforce it. Matching
+weight shapes do not make the two orders equivalent: train a fresh projection-first
+model rather than relabeling old weights.
+
+New models default to **native CUDA BatchNorm** (`--batch-norm-backend native`,
+or `BATCH_NORM_BACKEND="native"` in `Pipeline.ipynb`). The BatchNorm operator
+disables cuDNN only for normalization; convolution dispatch and global cuDNN
+flags stay unchanged. CPU, AMP, compilation and ordinary BatchNorm state keys
+are supported. `--batch-norm-backend cudnn` restores ordinary PyTorch dispatch
+for comparisons. New checkpoints record the backend; checkpoints without that
+field load with the original dispatch. Notebook run names include the backend.
+The local study found a strong eager speed benefit, but compiled performance
+and memory depend on hardware and batch size; the gains are not additive.
+
+For longer decoder comparisons, run
+`tests/Filament_UNet3Plus_Projection_Comparison.ipynb`. Defaults are 50 equal
+epochs per model, BASE=CAT=20, a 10% filename-disjoint cohort and native
+BatchNorm in both models. It builds a fresh experiment cache, saves best and
+resumable last checkpoints (including optimizer/scaler/RNG state), and compares
+tile/small-target metrics, full-frame Dice/PQ/FPR and training time/memory.
+Set `RUN_DIR_OVERRIDE` to resume and optionally increase `EPOCHS`. The notebook
+bundles pipeline sources for standalone Kaggle use and prefers local code when
+available. The comparison explicitly builds the resize-first reference even though
+production now defaults to projection-first. Its full training checkpoints also
+load through the ordinary pipeline inference loader.
+
 Training now defaults to the tested **2× annotation policy** (`--annotation-policy ratio2`).
 Below 2× single-mask / fragment-union area, retain the single mask. At exactly
 2× and above, discard the whole mask and retain the original smaller fragments.
@@ -135,6 +168,13 @@ Training and validation masks use canonical COCO rasterization, including
 fractional polygons and COCO RLE. Rasterizer metadata separates new caches from
 OpenCV caches. `Pipeline.ipynb` uses a `_coco_v1` run suffix and checks checkpoint
 target metadata. Existing checkpoints are not retrained automatically.
+
+Cached mask tiles store COCO RLE `counts` bytes directly in SQLite, with no
+additional zlib compression. Height and width come from the existing tile
+columns. Images still use zlib-compressed uint8 bytes; `compression_level`
+applies only to images. The cache codec signature creates a separate cache
+path from older uint8-mask caches. Rebuild old caches through the pipeline;
+the dataset rejects older codecs with a rebuild message.
 
 Inference defaults to `--inference-mode seeded --seed-budget 32 --tta`: retain
 the original top-2% component-selected base crops, add up to 32 crops centered

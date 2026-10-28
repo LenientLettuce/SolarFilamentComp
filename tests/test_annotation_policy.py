@@ -4,7 +4,6 @@ import copy
 import json
 from pathlib import Path
 import sqlite3
-import zlib
 import nbformat
 import numpy as np
 import pytest
@@ -79,7 +78,7 @@ def test_prepared_cache_training_only_scope_invalidation_and_reuse(tmp_path):
         for did in ['w','f','val-w','val-f']:
             restored=np.zeros((64,64),np.uint8)
             for y,x,h,w,blob in db.execute('SELECT y,x,height,width,mask_blob FROM samples WHERE source_image_id=?',(did,)):
-                restored[y:y+h,x:x+w]=np.frombuffer(zlib.decompress(blob),np.uint8).reshape(h,w)
+                restored[y:y+h,x:x+w]=mu.decode({'size':[h,w],'counts':blob})
             assert np.array_equal(restored,union(derived,did))
         assert not union(derived,'w')[12,25] and union(derived,'val-w')[12,25]
     assert Path(summary['audit_path']).exists()

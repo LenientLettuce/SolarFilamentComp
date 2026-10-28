@@ -112,10 +112,11 @@ def save_checkpoint(path, model, epoch, base_ch, val_dice=None, extra=None):
             m = m.model
         else:
             m = m._orig_mod
-    architecture = {"model_type": "unet"}
+    architecture = {"model_type": "unet", "batch_norm_backend": getattr(m, "batch_norm_backend", "cudnn")}
     if isinstance(m, UNet3Plus):
         architecture = {"model_type": "unet3plus", "cat_channels": m.cat_channels,
-                        "deep_supervision": m.deep_supervision, "levels": m.levels}
+                        "deep_supervision": m.deep_supervision, "levels": m.levels,
+                        "batch_norm_backend": m.batch_norm_backend, "fusion_order": m.fusion_order}
     torch.save({
         "model_state_dict": m.state_dict(),
         "in_channels": 1,
@@ -312,6 +313,10 @@ def parse_args(argv=None):
     p.add_argument("--levels", type=int, choices=range(2, 6), default=5,
                    help="UNet3Plus encoder levels; 5 matches the comparison notebook")
     p.add_argument("--deep-supervision", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--fusion-order", choices=("project_first", "resize_first"), default="project_first",
+                   help="UNet3Plus projects before upsampling by default; resize_first restores the original decoder")
+    p.add_argument("--batch-norm-backend", choices=("native", "cudnn"), default="native",
+                   help="native CUDA BatchNorm by default; cudnn restores ordinary PyTorch dispatch")
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False,
                    help="compile the model for training; compilation is reused across epochs")
@@ -341,7 +346,7 @@ def parse_args(argv=None):
                    help="fraction of train/validation files to use, from 0 (skip) to 1 (all)")
     args = p.parse_args(argv)
     if args.out_dir is None:
-        args.out_dir = OUTPUT_ROOT / 'runs' / f'unet3plus4_cat4_levels5_ds_tiles256_{args.annotation_policy}'
+        args.out_dir = OUTPUT_ROOT / 'runs' / f'unet3plus4_cat4_levels5_ds_tiles256_{args.annotation_policy}_bn_{args.batch_norm_backend}_{args.fusion_order}'
     return args
 
 
@@ -480,7 +485,8 @@ def train_run(args, device, rank=0, world=1):
     deadline = (training_start + args.max_training_minutes * 60
                 if args.max_training_minutes is not None else None)
     raw_model = build_model(args.model, base_ch=args.base_ch, cat_channels=args.cat_ch,
-                            deep_supervision=args.deep_supervision, levels=args.levels).to(device)
+                            deep_supervision=args.deep_supervision, levels=args.levels,
+                            batch_norm_backend=args.batch_norm_backend, fusion_order=args.fusion_order).to(device)
     raw_model = raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.Adam(raw_model.parameters(), lr=args.lr,
                                  **({"fused": True} if args.fused_adam else {}))
@@ -508,7 +514,8 @@ def train_run(args, device, rank=0, world=1):
         print(f"model={args.model} DDP={distributed} world_size={world} global_batch={args.batch_size} "
               f"batch_per_process={args.batch_size // world} compile={args.compile} "
               f"compile_loss={compiled_loss} mode={args.compile_mode if args.compile else 'eager'} "
-              f"fused_adam={args.fused_adam} deadline_check_steps={args.deadline_check_steps}", flush=True)
+              f"fused_adam={args.fused_adam} batch_norm={args.batch_norm_backend} "
+              f"deadline_check_steps={args.deadline_check_steps}", flush=True)
         if args.compile:
             print("The first compiled batches and new batch shapes may include compilation.", flush=True)
     scaler = torch.amp.GradScaler(device.type, enabled=device.type == "cuda")
@@ -520,7 +527,8 @@ def train_run(args, device, rank=0, world=1):
             "mask_rasterizer": RASTERIZER,
             "data_fraction": args.data_fraction, "seed": args.seed,
             "compiled": args.compile, "compile_mode": args.compile_mode if args.compile else None,
-            "compiled_loss": compiled_loss, "deadline_check_steps": args.deadline_check_steps,
+            "compiled_loss": compiled_loss, "batch_norm_backend": args.batch_norm_backend,
+            "deadline_check_steps": args.deadline_check_steps,
             "fused_adam": args.fused_adam, "batch_size": args.batch_size, "lr": args.lr,
             "epochs": args.epochs, "ddp": distributed, "world_size": world,
             "max_training_minutes": args.max_training_minutes,

@@ -170,6 +170,9 @@ def check_small_training():
                                "--epochs", "1", "--batch-size", "2", "--base-ch", "2", "--cat-ch", "2", "--levels", "4", "--max-batches", "1"])
         checkpoint = torch.load(best, map_location="cpu", weights_only=False)
         assert checkpoint["tile_size"] == 256 and checkpoint["neg_ratio"] == 0
+        assert checkpoint["fusion_order"] == "project_first"
+        restored, _ = load_checkpoint(best)
+        assert restored.fusion_order == "project_first"
         assert np.isfinite(checkpoint["val_dice"])
         assert len(opened) == 2 and all(dataset._connection is None for dataset in opened)
         cache = Path(checkpoint['cache_path'])
@@ -271,7 +274,7 @@ def check_ddp_training():
             name = f"{i}.png"
             Image.fromarray(np.full((256, 256), 120 + i, np.uint8)).save(images / name)
             coco["images"].append(dict(id=i, file_name=name, width=256, height=256))
-            coco["annotations"].append(dict(image_id=i, segmentation=[[10, 10, 40, 10, 40, 20, 10, 20]]))
+            coco["annotations"].append(dict(id=i, image_id=i, segmentation=[[10, 10, 40, 10, 40, 20, 10, 20]]))
             split["train" if i < 5 else "val"].append(name)
         (root / "train" / "MAGFiLO_1.0_Annotations_kaggle2026_train.json").write_text(json.dumps(coco))
         split_path = root / "split.json"

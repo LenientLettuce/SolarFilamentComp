@@ -2,7 +2,8 @@
 
 The SQLite database is both the manifest (sample_id -> row) and the payload store.
 Only one source image/drawing is decoded while building (including its instance
-masks for dense crop planning), and one tile is decompressed per Dataset read.
+masks for dense crop planning). Images use zlib; masks store COCO RLE counts
+directly, without an additional compression layer, and decode per Dataset read.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ except ImportError:
 
 CACHE_SCHEMA_VERSION = 1
 DEFAULT_TILE_SIZE = 256
-CODEC = "zlib-uint8-v1"
+CODEC = "zlib-image-coco-rle-mask-v1"
 RASTERIZER = "pycocotools-coco-v1"
 
 
@@ -361,7 +362,7 @@ def build_cache(
                             int(positive_pixels > 0),
                             positive_pixels,
                             sqlite3.Binary(zlib.compress(image_tile.tobytes(), compression_level)),
-                            sqlite3.Binary(zlib.compress(mask_tile.tobytes(), compression_level)),
+                            sqlite3.Binary(mask_utils.encode(np.asfortranarray(mask_tile))["counts"]),
                         )
                     )
                 connection.executemany(
@@ -450,6 +451,15 @@ class CachedFilamentTileDataset(Dataset):
             uri = f"file:{Path(self.cache_path).as_posix()}?mode=ro"
             self._connection = sqlite3.connect(uri, uri=True, timeout=60)
             self._connection.execute("PRAGMA query_only=ON")
+            config_row = self._connection.execute(
+                "SELECT value FROM metadata WHERE key = 'config'"
+            ).fetchone()
+            if not config_row or json.loads(config_row[0]).get("codec") != CODEC:
+                self.close()
+                raise ValueError(
+                    "Unsupported cache codec. Rebuild with default_cache_path() "
+                    "to create a cache with COCO RLE masks."
+                )
             self._connection_pid = pid
         return self._connection
 
@@ -467,7 +477,7 @@ class CachedFilamentTileDataset(Dataset):
             raise KeyError(f"Sample is absent from cache: {sample_id}")
         image_blob, mask_blob, height, width = row[:4]
         image = np.frombuffer(zlib.decompress(image_blob), dtype=np.uint8).reshape(height, width).copy()
-        mask = np.frombuffer(zlib.decompress(mask_blob), dtype=np.uint8).reshape(height, width).copy()
+        mask = mask_utils.decode({"size": [height, width], "counts": mask_blob})
         image_tensor = torch.from_numpy(image).float().unsqueeze(0).div_(255.0)
         mask_tensor = torch.from_numpy(mask).float().unsqueeze(0)
         if self.transform is not None:

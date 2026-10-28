@@ -11,32 +11,67 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+class NativeBatchNorm2d(nn.BatchNorm2d):
+    """BatchNorm2d with native CUDA dispatch and ordinary checkpoint keys.
+
+    Use the same operator as F.batch_norm, passing cudnn_enabled=False per
+    operation. This avoids changing process-wide cuDNN flags (including inside
+    torch.compile / DataParallel) and leaves convolution dispatch untouched.
+    """
+
+    def forward(self, input):
+        self._check_input_dim(input)
+        factor = self.momentum if self.momentum is not None else 0.0
+        if self.training and self.track_running_stats and self.num_batches_tracked is not None:
+            self.num_batches_tracked.add_(1)
+            if self.momentum is None:
+                factor = 1.0 / float(self.num_batches_tracked)
+        training = self.training or (self.running_mean is None and self.running_var is None)
+        if training and input.shape[0] * input.shape[2] * input.shape[3] == 1:
+            raise ValueError(f"Expected more than 1 value per channel when training, got input size {input.size()}")
+        if self.eps < 0 or (training and self.eps == 0):
+            raise ValueError("BatchNorm eps must be positive during training and nonnegative during evaluation")
+        return torch.batch_norm(
+            input, self.weight, self.bias,
+            self.running_mean if not self.training or self.track_running_stats else None,
+            self.running_var if not self.training or self.track_running_stats else None,
+            training, factor, self.eps, False,
+        )
+
+
+def make_batch_norm(channels, backend="native"):
+    if backend not in ("native", "cudnn"):
+        raise ValueError(f"Unknown BatchNorm backend: {backend}")
+    return (NativeBatchNorm2d if backend == "native" else nn.BatchNorm2d)(channels)
+
+
 class ConvBlock(nn.Module):
-    def __init__(self, in_ch, out_ch):
+    def __init__(self, in_ch, out_ch, batch_norm_backend="native"):
         super().__init__()
         self.block = nn.Sequential(
             # OPTIMIZATION: bias=False. BatchNorm cancels out bias anyway.
             nn.Conv2d(in_ch, out_ch, kernel_size=3, padding=1, bias=False),
-            nn.BatchNorm2d(out_ch),
+            make_batch_norm(out_ch, batch_norm_backend),
             nn.ReLU(inplace=True),
             nn.Conv2d(out_ch, out_ch, kernel_size=3, padding=1, bias=False),
-            nn.BatchNorm2d(out_ch),
+            make_batch_norm(out_ch, batch_norm_backend),
             nn.ReLU(inplace=True),
         )
     def forward(self,x):
         return self.block(x)
 
 class UNet(nn.Module):
-    def __init__(self, in_channels=1, out_channels=1, base_ch=64):
+    def __init__(self, in_channels=1, out_channels=1, base_ch=64, batch_norm_backend="native"):
         super().__init__()
+        self.batch_norm_backend = batch_norm_backend
         # --- Encoder ---
-        self.enc1 = ConvBlock(in_channels, base_ch)
-        self.enc2 = ConvBlock(base_ch, base_ch*2)
-        self.enc3 = ConvBlock(base_ch*2, base_ch*4)
-        self.enc4 = ConvBlock(base_ch*4, base_ch*8)
+        self.enc1 = ConvBlock(in_channels, base_ch, batch_norm_backend)
+        self.enc2 = ConvBlock(base_ch, base_ch*2, batch_norm_backend)
+        self.enc3 = ConvBlock(base_ch*2, base_ch*4, batch_norm_backend)
+        self.enc4 = ConvBlock(base_ch*4, base_ch*8, batch_norm_backend)
         self.pool = nn.MaxPool2d(2)
 
-        self.bottleneck = ConvBlock(base_ch*8, base_ch*16)
+        self.bottleneck = ConvBlock(base_ch*8, base_ch*16, batch_norm_backend)
 
         # --- Decoder ---
         # OPTIMIZATION: Bilinear upsampling + 1x1 conv is lighter than ConvTranspose2d
@@ -44,25 +79,25 @@ class UNet(nn.Module):
             nn.Upsample(scale_factor=2, mode='bilinear', align_corners=True),
             nn.Conv2d(base_ch * 16, base_ch * 8, kernel_size=1, bias=False)
         )
-        self.dec4 = ConvBlock(base_ch * 16, base_ch * 8)
+        self.dec4 = ConvBlock(base_ch * 16, base_ch * 8, batch_norm_backend)
 
         self.up3 = nn.Sequential(
             nn.Upsample(scale_factor=2, mode='bilinear', align_corners=True),
             nn.Conv2d(base_ch * 8, base_ch * 4, kernel_size=1, bias=False)
         )
-        self.dec3 = ConvBlock(base_ch * 8, base_ch * 4)
+        self.dec3 = ConvBlock(base_ch * 8, base_ch * 4, batch_norm_backend)
 
         self.up2 = nn.Sequential(
             nn.Upsample(scale_factor=2, mode='bilinear', align_corners=True),
             nn.Conv2d(base_ch * 4, base_ch * 2, kernel_size=1, bias=False)
         )
-        self.dec2 = ConvBlock(base_ch * 4, base_ch * 2)
+        self.dec2 = ConvBlock(base_ch * 4, base_ch * 2, batch_norm_backend)
 
         self.up1 = nn.Sequential(
             nn.Upsample(scale_factor=2, mode='bilinear', align_corners=True),
             nn.Conv2d(base_ch * 2, base_ch, kernel_size=1, bias=False)
         )
-        self.dec1 = ConvBlock(base_ch * 2, base_ch)
+        self.dec1 = ConvBlock(base_ch * 2, base_ch, batch_norm_backend)
 
         self.final_conv = nn.Conv2d(base_ch, out_channels, kernel_size=1)
 
@@ -83,22 +118,36 @@ class UNet(nn.Module):
 
 
 class FullScaleFusion(nn.Module):
-    def __init__(self, input_channels, cat_channels):
+    """Configurable projection order; pooling always precedes projection.
+
+    Keep the helper's original default for standalone comparison notebooks.
+    UNet3Plus explicitly selects project_first for new pipeline models.
+    """
+
+    def __init__(self, input_channels, cat_channels, batch_norm_backend="native",
+                 fusion_order="resize_first"):
         super().__init__()
+        if fusion_order not in ("project_first", "resize_first"):
+            raise ValueError(f"Unknown fusion order: {fusion_order}")
+        self.fusion_order = fusion_order
         self.projections = nn.ModuleList([
             nn.Sequential(nn.Conv2d(ci, cat_channels, 3, padding=1),
-                          nn.BatchNorm2d(cat_channels), nn.ReLU(inplace=True))
+                          make_batch_norm(cat_channels, batch_norm_backend), nn.ReLU(inplace=True))
             for ci in input_channels
         ])
         fused_channels = len(input_channels) * cat_channels
         self.fuse = nn.Sequential(nn.Conv2d(fused_channels, fused_channels, 3, padding=1),
-                                  nn.BatchNorm2d(fused_channels), nn.ReLU(inplace=True))
+                                  make_batch_norm(fused_channels, batch_norm_backend), nn.ReLU(inplace=True))
 
     def forward(self, features, target_size):
         paths = []
         for feature, project in zip(features, self.projections):
             h, w = feature.shape[-2:]
             th, tw = target_size
+            if self.fusion_order == "project_first" and h < th and w < tw:
+                paths.append(F.interpolate(project(feature), size=target_size,
+                                           mode="bilinear", align_corners=False))
+                continue
             if h > th or w > tw:
                 # Input dimensions are divisible by the encoder downsampling factor.
                 feature = F.max_pool2d(feature, kernel_size=(h // th, w // tw),
@@ -116,7 +165,8 @@ class UNet3Plus(nn.Module):
     eval always returns primary logits, preserving the pipeline inference API.
     """
 
-    def __init__(self, base_channels=16, cat_channels=16, deep_supervision=True, levels=5):
+    def __init__(self, base_channels=16, cat_channels=16, deep_supervision=True, levels=5,
+                 batch_norm_backend="native", fusion_order="project_first"):
         super().__init__()
         if base_channels < 1 or cat_channels < 1 or not 2 <= levels <= 5:
             raise ValueError("Positive base/cat channels and 2 to 5 levels are required.")
@@ -124,8 +174,12 @@ class UNet3Plus(nn.Module):
         self.cat_channels = cat_channels
         self.levels = levels
         self.deep_supervision = deep_supervision
+        self.batch_norm_backend = batch_norm_backend
+        if fusion_order not in ("project_first", "resize_first"):
+            raise ValueError(f"Unknown fusion order: {fusion_order}")
+        self.fusion_order = fusion_order
         widths = [base_channels * 2**i for i in range(levels)]
-        self.encoders = nn.ModuleList([ConvBlock(ci, co) for ci, co in zip([1] + widths[:-1], widths)])
+        self.encoders = nn.ModuleList([ConvBlock(ci, co, batch_norm_backend) for ci, co in zip([1] + widths[:-1], widths)])
         self.pool = nn.MaxPool2d(2)
         decoder_width = levels * cat_channels
         self.decoders = nn.ModuleDict()
@@ -133,7 +187,7 @@ class UNet3Plus(nn.Module):
             # Ordered paths: shallower encoders, deeper decoders, then bottleneck.
             channels = widths[:level + 1] + [decoder_width] * (levels - 2 - level) + [widths[-1]]
             assert len(channels) == levels
-            self.decoders[str(level)] = FullScaleFusion(channels, cat_channels)
+            self.decoders[str(level)] = FullScaleFusion(channels, cat_channels, batch_norm_backend, fusion_order)
         self.output = nn.Conv2d(decoder_width, 1, 3, padding=1)
         if deep_supervision:
             self.side_outputs = nn.ModuleList([
@@ -237,14 +291,16 @@ class ModelWithLoss(nn.Module):
 
 
 def build_model(model_type="unet3plus", *, base_ch=4, cat_channels=4, deep_supervision=True, levels=5,
-                in_channels=1, out_channels=1):
+                in_channels=1, out_channels=1, batch_norm_backend="native", fusion_order="project_first"):
     if model_type == "unet":
-        return UNet(in_channels=in_channels, out_channels=out_channels, base_ch=base_ch)
+        return UNet(in_channels=in_channels, out_channels=out_channels, base_ch=base_ch,
+                    batch_norm_backend=batch_norm_backend)
     if model_type == "unet3plus":
         if in_channels != 1 or out_channels != 1:
             raise ValueError("The reference UNet3Plus uses one input and output channel.")
         return UNet3Plus(base_channels=base_ch, cat_channels=cat_channels,
-                         deep_supervision=deep_supervision, levels=levels)
+                         deep_supervision=deep_supervision, levels=levels, batch_norm_backend=batch_norm_backend,
+                         fusion_order=fusion_order)
     raise ValueError(f"Unknown model_type: {model_type}")
 
 
@@ -259,6 +315,8 @@ def load_checkpoint(path, device="cpu") -> tuple[nn.Module, dict]:
         cat_channels=checkpoint.get("cat_channels", checkpoint["base_ch"]),
         deep_supervision=checkpoint.get("deep_supervision", True),
         levels=checkpoint.get("levels", 5),
+        batch_norm_backend=checkpoint.get("batch_norm_backend", "cudnn"),
+        fusion_order=checkpoint.get("fusion_order", "resize_first"),
     ).to(device)
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     return model.eval(), checkpoint
