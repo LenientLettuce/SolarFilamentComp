@@ -71,7 +71,7 @@ def test_baseline_matches_pipeline_loss_and_gradients(ns):
     targets = (torch.rand_like(heads[0]) > .7).float()
     # The notebook baseline explicitly fixes 0.5/0.5; pipeline defaults are editable.
     reference = models.UNet3PlusLoss(bce_weight=0.5)(heads, targets)
-    actual, parts = ns['BaselineLossAdapter']()(heads, targets, None, None, None, True)
+    actual, parts = ns['BaselineLossAdapter']()(heads, targets, True)
     torch.testing.assert_close(actual, reference, rtol=0, atol=0)
     for a, b in zip(torch.autograd.grad(actual, heads, retain_graph=True),
                     torch.autograd.grad(reference, heads)):
@@ -109,15 +109,13 @@ def test_inference_and_postprocessing_match_pipeline(ns, mode, tta):
         for a, b in zip(actual_masks, expected_masks): np.testing.assert_array_equal(a, b)
 
 
-def test_two_arm_training_checkpoint_and_held_out_reports(ns, tmp_path):
+def test_three_arm_training_checkpoint_and_held_out_reports(ns, tmp_path):
     from collections import defaultdict
     from pycocotools import mask as mu
     torch.set_num_threads(1)
     image_dir = tmp_path/'images'; image_dir.mkdir()
     mask = np.zeros((32, 32), np.uint8); mask[8:20, 10:14] = 1
     mask_path = tmp_path/'target.npy'; np.save(mask_path, mask)
-    instance_path = tmp_path/'target.instances.npz'
-    np.savez_compressed(instance_path, boxes=np.array([[8,10,20,14]]), mask_0=mask[8:20,10:14])
     drawings, annotations = defaultdict(list), defaultdict(list)
     rows = []; split = {}
     for part in ['train', 'tune', 'test']:
@@ -130,14 +128,25 @@ def test_two_arm_training_checkpoint_and_held_out_reports(ns, tmp_path):
             encoded = mu.encode(np.asfortranarray(mask)); encoded['counts'] = encoded['counts'].decode('ascii')
             annotations[name].append(dict(segmentation=encoded))
             rows.append(dict(split=part,file=name,drawing=name,y=0,x=0,reason='grid',
-                             mask_path=str(mask_path),instances_path=str(instance_path)))
+                             mask_path=str(mask_path)))
     ns.update(OUTPUT_DIR=tmp_path, IMAGE_DIR=image_dir, split=split,
               manifest=pd.DataFrame(rows), drawings=drawings, annotations=annotations,
               THRESHOLDS=[.3,.5], MIN_AREAS=[1,10], CLOSE_RADII=[0,2],
               display=lambda *args: None)
+    manifest,_=ns['build_manifests']()
+    assert 'weights_path' not in manifest
+    assert not list(tmp_path.rglob('*.weights.npy'))
+    ns['manifest']=manifest
+    initial=[];make=ns['make_model']
+    def capture_initial():
+        m=make();initial.append({k:v.clone() for k,v in m.state_dict().items()});return m
+    ns['make_model']=capture_initial
     history, cost = ns['train_comparison']()
     assert set(history.model) == set(ns['VARIANTS'])
-    assert len(cost) == 2 and cost.parameters.nunique() == 1
+    assert len(cost) == 3 and cost.parameters.nunique() == 1
+    assert cost.optimizer_steps.nunique()==1
+    for state in initial[1:]:
+        for k in state:torch.testing.assert_close(state[k],initial[0][k],rtol=0,atol=0)
     for variant in ns['VARIANTS']:
         checkpoint = torch.load(tmp_path/variant/'best_model.pth', weights_only=False)
         assert checkpoint['variant'] == variant
@@ -147,7 +156,8 @@ def test_two_arm_training_checkpoint_and_held_out_reports(ns, tmp_path):
     assert ns['OUTPUT_DIR'] == tmp_path  # scoped paths restored
     assert set(scores.model) == set(ns['VARIANTS'])
     assert np.isfinite(scores[['pq','sq','rq','pixel_iou','pixel_dice']]).all().all()
-    assert list(paired.index) == ['pq','sq','rq']
+    assert len(paired)==9 and set(paired.metric)=={'pq','sq','rq'}
+    assert len(pd.read_csv(tmp_path/'fixed_postprocess_scores.csv'))==3
     assert (tmp_path/'comparison_scores.csv').exists()
     assert (tmp_path/'paired_bootstrap_delta.csv').exists()
     for variant, result in results.items():
@@ -166,85 +176,13 @@ def test_two_arm_training_checkpoint_and_held_out_reports(ns, tmp_path):
     assert (tmp_path/'comparison_gallery.png').stat().st_size > 0
 
 
-def original_composite(ns, heads, target, masks, regions, valid):
-    """Pre-optimization formula, retaining the full per-head graphs for comparison."""
-    target = target.float(); masks = masks.float(); regions = regions.float()
-    smooth = ns['LOSS_SMOOTH']
-    terms = []
-    weights = [1.]+[ns['AUXILIARY_HEAD_WEIGHT']]*(len(heads)-1)
-    for logits, weight in zip(heads, weights):
-        if not weight: continue
-        p = logits.float().sigmoid()
-        bce = torch.nn.functional.binary_cross_entropy_with_logits(logits.float(), target)
-        tp = (p*masks*regions).sum((-2,-1))
-        fp = (p*(1-masks)*regions).sum((-2,-1))
-        fn = ((1-p)*masks*regions).sum((-2,-1))
-        score = (tp+smooth)/(tp+ns['TVERSKY_FP_WEIGHT']*fp+ns['TVERSKY_FN_WEIGHT']*fn+smooth)
-        overlap = (((1-score)*valid).sum(1)/valid.sum(1).clamp_min(1)).mean()
-        skeleton = ns['soft_skeleton'](p, ns['CLDICE_ITERATIONS'])
-        with torch.no_grad(): target_skeleton = ns['soft_skeleton'](target, ns['CLDICE_ITERATIONS'])
-        precision = ((skeleton*target).sum((1,2,3))+smooth)/(skeleton.sum((1,2,3))+smooth)
-        recall = ((target_skeleton*p).sum((1,2,3))+smooth)/(target_skeleton.sum((1,2,3))+smooth)
-        topology = 1-2*precision*recall/(precision+recall).clamp_min(smooth)
-        topology = torch.where(target.sum((1,2,3))>0, topology, p.mean((1,2,3))).mean()
-        terms.append(weight*(ns['BCE_WEIGHT']*bce+ns['INSTANCE_TVERSKY_WEIGHT']*overlap+
-                             ns['CLDICE_WEIGHT']*topology))
-    return torch.stack(terms).sum()/sum(weights)
-
-
-@pytest.mark.parametrize('checkpointing,chunk,aux', [(True,1,1.), (True,3,.4), (False,2,1.), (True,2,0.)])
-def test_memory_optimization_preserves_composite_value_and_gradients(ns, checkpointing, chunk, aux):
-    torch.set_num_threads(1)
-    ns.update(LOSS_CHECKPOINTING=checkpointing, INSTANCE_CHUNK_SIZE=chunk,
-              AUXILIARY_HEAD_WEIGHT=aux, CLDICE_ITERATIONS=3)
-    torch.manual_seed(17)
-    heads = tuple(torch.randn(2,1,16,16,requires_grad=True) for _ in range(3))
-    target = torch.zeros_like(heads[0]); target[0,:,4:12,6:9] = 1
-    masks = torch.zeros(2,5,16,16,dtype=torch.uint8)
-    masks[0,0,4:8,6:9] = 1; masks[0,1,8:12,6:9] = 1
-    regions = torch.ones_like(masks)
-    valid = torch.zeros(2,5,dtype=torch.bool); valid[0,:2] = True
-    reference = original_composite(ns, heads, target, masks, regions, valid)
-    actual = ns['UNet3PlusLoss']()(heads, target, masks, regions, valid)
-    torch.testing.assert_close(actual, reference)
-    expected_grads = torch.autograd.grad(reference, heads, allow_unused=True)
-    actual_grads = torch.autograd.grad(actual, heads, allow_unused=True)
-    for actual_grad, expected_grad in zip(actual_grads, expected_grads):
-        if expected_grad is None: assert actual_grad is None
-        else: torch.testing.assert_close(actual_grad, expected_grad, rtol=1e-4, atol=1e-7)
-
-
-def test_checkpointing_reduces_retained_loss_storage(ns):
-    torch.set_num_threads(1)
-    ns.update(CLDICE_ITERATIONS=5, INSTANCE_CHUNK_SIZE=2, LOSS_CHECKPOINTING=True)
-    heads = tuple(torch.randn(2,1,32,32,requires_grad=True) for _ in range(5))
-    target = (torch.rand_like(heads[0])>.8).float()
-    masks = (torch.rand(2,8,32,32)>.9).to(torch.uint8)
-    regions = torch.ones_like(masks); valid = torch.ones(2,8,dtype=torch.bool)
-    def retained_bytes(function):
-        storages = {}
-        def pack(tensor):
-            storage = tensor.untyped_storage()
-            storages[storage.data_ptr()] = storage.nbytes()
-            return tensor
-        with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
-            loss = function()
-        return sum(storages.values())
-    before = retained_bytes(lambda: original_composite(ns, heads, target, masks, regions, valid))
-    criterion = ns['UNet3PlusLoss']()
-    after = retained_bytes(lambda: criterion(heads, target, masks, regions, valid))
-    assert after < before/4
-
-
 def test_accumulation_matches_sample_mean_and_short_final_window(ns):
     """No BatchNorm here: isolate accumulation math from physical-batch statistics."""
     from torch.utils.data import TensorDataset, DataLoader
     torch.set_num_threads(1)
     torch.manual_seed(31)
     images = torch.randn(11,1,8,8); targets = (torch.rand(11,1,8,8)>.7).float()
-    instances = torch.zeros(11,1,8,8,dtype=torch.uint8)
-    valid = torch.zeros(11,1,dtype=torch.bool)
-    dataset = TensorDataset(images,targets,instances,instances,valid)
+    dataset = TensorDataset(images,targets)
     initial = torch.nn.Conv2d(1,1,1).state_dict()
     states = []
     ns.update(BATCH_SIZE=4, LOSS_VARIANT='baseline_bce_dice')
@@ -258,3 +196,80 @@ def test_accumulation_matches_sample_mean_and_short_final_window(ns):
         assert metrics['tiles'] == 11
         states.append(model.state_dict())
     for key in initial: torch.testing.assert_close(states[0][key], states[1][key])
+
+
+def scalar_lovasz_reference(logit,target):
+    """Independent prefix-flip Jaccard calculation, including empty targets."""
+    z=logit.flatten();t=target.flatten();margins=1-z*(2*t-1)
+    order=torch.argsort(margins,descending=True)
+    positives=int(t.sum());lost=added=0;previous=0.;result=z.sum()*0
+    for index in order:
+        if t[index]:lost+=1
+        else:added+=1
+        current=1-(positives-lost)/(positives+added)
+        result=result+torch.relu(margins[index])*(current-previous)
+        previous=current
+    return result
+
+
+@pytest.mark.parametrize('target_kind',['mixed','empty','full','one_pixel'])
+def test_lovasz_matches_independent_jaccard_prefix_values_and_gradients(ns,target_kind):
+    torch.manual_seed(39)
+    z=torch.randn(2,1,4,4,requires_grad=True)
+    target=(torch.rand_like(z)>.6).float()
+    if target_kind=='empty':target.zero_()
+    if target_kind=='full':target.fill_(1)
+    if target_kind=='one_pixel':z=torch.randn(2,1,1,1,requires_grad=True);target=torch.tensor([0.,1.]).reshape_as(z)
+    actual=ns['lovasz_hinge_per_tile'](z,target)
+    expected=torch.stack([scalar_lovasz_reference(a,b) for a,b in zip(z,target)])
+    torch.testing.assert_close(actual,expected)
+    torch.testing.assert_close(torch.autograd.grad(actual.mean(),z,retain_graph=True)[0],
+        torch.autograd.grad(expected.mean(),z)[0])
+
+
+@pytest.mark.parametrize('variant',['baseline_bce_dice','bce_soft_iou','bce_lovasz_hinge'])
+def test_each_arm_uses_selected_per_tile_overlap_and_equal_head_mean(ns,variant):
+    torch.manual_seed(41)
+    heads=tuple(torch.randn(2,1,8,8,requires_grad=True) for _ in range(3))
+    target=(torch.rand_like(heads[0])>.8).float();target[1]=0
+    actual,parts=ns['SegmentationLoss'](variant)(heads,target,True)
+    overlap={'baseline_bce_dice':'dice_loss','bce_soft_iou':'soft_iou_loss','bce_lovasz_hinge':'lovasz_loss'}[variant]
+    torch.testing.assert_close(actual,.5*parts['bce']+.5*parts[overlap])
+    singles=[ns['SegmentationLoss'](variant)(h,target) for h in heads]
+    torch.testing.assert_close(actual,torch.stack(singles).mean())
+    grads=torch.autograd.grad(actual,heads)
+    assert all(torch.isfinite(g).all() and g.abs().sum()>0 for g in grads)
+    if variant!='bce_lovasz_hinge':assert parts['lovasz_loss']==0
+
+
+def test_soft_iou_smoothing_matches_dice_jaccard_relationship(ns):
+    torch.manual_seed(8)
+    z=torch.randn(3,1,8,8,requires_grad=True);target=(torch.rand_like(z)>.75).float()
+    p=z.sigmoid();a=(p*target).sum((1,2,3));b=(p+target).sum((1,2,3))
+    expected=1-(a+.5)/(b-a+.5)
+    _,parts=ns['SegmentationLoss']('bce_soft_iou')(z,target,True)
+    torch.testing.assert_close(parts['soft_iou_loss'],expected.mean())
+    dice=(2*a+1)/(b+1);iou=1-expected
+    torch.testing.assert_close(dice,2*iou/(1+iou))
+
+
+def test_reference_arms_do_not_sort_and_weight_cache_is_removed(ns):
+    def forbidden(*a):raise AssertionError('Reference arm must not compute Lovasz sorting')
+    ns['lovasz_hinge_per_tile']=forbidden
+    z=torch.zeros(2,1,8,8,requires_grad=True);target=torch.zeros_like(z)
+    for variant in ['baseline_bce_dice','bce_soft_iou']:
+        ns['SegmentationLoss'](variant)(z,target).backward()
+    all_source='\n'.join(sources())
+    for token in ['instance_weighted_bce','weights_path','INSTANCE_WEIGHT_POWER','WEIGHT_CACHE_VERSION','InstanceWeightedBCEDiceLoss']:
+        assert token not in all_source
+    tree=ast.parse(sources()[11]);config=next(ast.literal_eval(n.value) for n in tree.body
+        if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='CONFIG_SOURCE' for t in n.targets))
+    assert config==sources()[1]
+
+
+def test_perfect_binary_margins_have_zero_lovasz_loss(ns):
+    target=torch.tensor([0.,1.,1.,0.]).reshape(1,1,2,2)
+    z=((2*target-1)*2).requires_grad_()
+    loss=ns['lovasz_hinge_per_tile'](z,target).mean()
+    assert loss==0
+    assert torch.autograd.grad(loss,z)[0].abs().sum()==0
