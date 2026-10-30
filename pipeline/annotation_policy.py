@@ -1,4 +1,4 @@
-"""Training-only 2x annotation policy, promoted unchanged from the ablation."""
+"""Training-only split/merge and low-agreement one-to-one annotation policy."""
 from collections import defaultdict, Counter
 from itertools import combinations
 import copy
@@ -8,10 +8,66 @@ import csv
 import os
 from pathlib import Path
 import tempfile
+import cv2
 import numpy as np
 from pycocotools import mask as mu
 
-VERSION = 'ratio2-canonical-v1'
+VERSION = 'ratio2-one-to-one-3px-v2'
+
+
+def foreground_agreement_3px(a, b):
+    """Symmetric foreground support within 3 native Euclidean pixels (EDA metric)."""
+    # Crop decoded masks to avoid full-frame distance transforms per filament.
+    boxes = np.asarray(mu.toBbox([a, b]))
+    x0, y0 = np.floor(boxes[:, :2].min(axis=0)).astype(int)
+    x1, y1 = np.ceil((boxes[:, :2] + boxes[:, 2:]).max(axis=0)).astype(int)
+    masks = [mu.decode(r)[y0:y1, x0:x1].astype(bool) for r in (a, b)]
+    supported = 0
+    for source, target in (masks, masks[::-1]):
+        distance = cv2.distanceTransform((~target).astype(np.uint8), cv2.DIST_L2,
+                                         cv2.DIST_MASK_PRECISE)
+        supported += int((distance[source] <= 3.000001).sum())
+    total = sum(int(m.sum()) for m in masks)
+    return supported / total if total else 1.
+
+
+def _resolve_one_to_one(aa, rr, dids, areas, members, filename):
+    """Resolve original low-agreement pairs; preserve unaffected third drawings."""
+    if len(members) < 2 or len({dids[i] for i in members}) != len(members):
+        return set(), [], []  # unmatched or any split/merge ambiguity
+    replacements, scores = {}, []
+    for i, j in combinations(members, 2):
+        if not int(mu.area(mu.merge([rr[i], rr[j]], intersect=True))):
+            continue
+        score = foreground_agreement_3px(rr[i], rr[j])
+        scores.append(score)
+        if score >= .5 or areas[i] == areas[j]:
+            continue  # Strictly below 50%; equal areas have no smaller annotation.
+        smaller, larger = sorted((i, j), key=lambda k: areas[k])
+        previous = replacements.get(larger)
+        if previous is None or (areas[smaller], str(aa[smaller]['id'])) < (areas[previous], str(aa[previous]['id'])):
+            replacements[larger] = smaller
+    if not replacements:
+        return set(), [], []
+    group = hashlib.sha256('|'.join(sorted(str(aa[i]['id']) for i in members)).encode()).hexdigest()[:16]
+    remove, additions, changed_pixels = set(), [], 0
+    for larger, smaller in sorted(replacements.items()):
+        while smaller in replacements:
+            smaller = replacements[smaller]  # Strictly decreasing area prevents cycles.
+        item = copy.deepcopy(aa[smaller])
+        item['policy_origin_id'] = str(item['id'])
+        item['id'] = 'policy1to1-' + hashlib.sha256(
+            f'{VERSION}|{group}|{dids[larger]}|{item["id"]}'.encode()).hexdigest()[:32]
+        item['image_id'] = aa[larger]['image_id']
+        additions.append(item)
+        remove.add(str(aa[larger]['id']))
+        inter = int(mu.area(mu.merge([rr[larger], rr[smaller]], intersect=True)))
+        changed_pixels += int(areas[larger] + areas[smaller] - 2 * inter)
+    return remove, additions, [dict(file=filename, group=group,
+        decision='one_to_one_smaller', drawings=len(members), original_annotations=len(members),
+        original_ids=json.dumps(sorted(str(aa[i]['id']) for i in members)),
+        min_foreground_3px=min(scores), changed_drawings=len(replacements),
+        changed_pixels=changed_pixels)]
 
 
 def _atomic_text(path, text):
@@ -104,6 +160,12 @@ def apply_policy(coco, train_files, ratio_threshold=2., relation_fraction=.25, m
     with highest mean union IoU to all participant drawings, then drawing ID.
     Replace the component in *each participating drawing* by the winning set.
     Keep per-drawing sample multiplicity; no union/bridge painting across raters.
+
+    Additionally, isolated one-to-one overlap components use the original EDA
+    3px foreground metric. Below 50%, replace only the larger mask by the smaller
+    original mask in that drawing. A separate any-positive-overlap graph guards
+    against splits/merges, including tiny fragments. Three-drawing decisions use
+    original masks and resolve replacement chains toward decreasing area.
     """
     if ratio_threshold <= 0 or not 0 < relation_fraction <= 1 or min_intersection < 1:
         raise ValueError('Invalid policy thresholds')
@@ -121,6 +183,12 @@ def apply_policy(coco, train_files, ratio_threshold=2., relation_fraction=.25, m
         rr = [rle(a, images[did]['height'], images[did]['width']) for a, did in zip(aa, dids)]
         areas = np.asarray(mu.area(rr), dtype=float)
         parent = list(range(len(aa)))
+        overlap_parent = list(range(len(aa)))
+        def overlap_find(k):
+            while overlap_parent[k] != k:
+                overlap_parent[k] = overlap_parent[overlap_parent[k]]
+                k = overlap_parent[k]
+            return k
         def find(k):
             while parent[k] != k:
                 parent[k] = parent[parent[k]]
@@ -131,10 +199,20 @@ def apply_policy(coco, train_files, ratio_threshold=2., relation_fraction=.25, m
             ib = [i for i, did in enumerate(dids) if did == db]
             iou = np.asarray(mu.iou([rr[i] for i in ia], [rr[i] for i in ib], [0]*len(ib)))
             inter = np.rint(iou*(areas[ia, None] + areas[ib][None, :])/(1+iou))
+            for a, b in zip(*np.nonzero(inter >= 1)):
+                overlap_parent[overlap_find(ia[a])] = overlap_find(ib[b])
             related = (inter >= min_intersection) & (inter >= relation_fraction*np.minimum(areas[ia, None], areas[ib][None, :]))
             for a, b in zip(*np.nonzero(related)):
                 root_a, root_b = find(ia[a]), find(ib[b])
                 parent[root_a] = root_b
+        overlap_components = defaultdict(list)
+        for i in range(len(aa)):
+            overlap_components[overlap_find(i)].append(i)
+        for members in overlap_components.values():
+            removed, added, events = _resolve_one_to_one(aa, rr, dids, areas, members, filename)
+            remove.update(removed)
+            additions.extend(added)
+            audit.extend(events)
         components = defaultdict(list)
         for i in range(len(aa)):
             components[find(i)].append(i)
@@ -145,7 +223,7 @@ def apply_policy(coco, train_files, ratio_threshold=2., relation_fraction=.25, m
             singles = sorted(d for d, ids in parts.items() if len(ids) == 1)
             fragments = sorted(d for d, ids in parts.items() if len(ids) > 1)
             if not singles or not fragments:
-                continue  # one-to-one, unmatched and complex many-to-many unchanged
+                continue  # One-to-one handled above; unmatched/many-to-many unchanged.
             unions = {d: mu.merge([rr[i] for i in ids]) for d, ids in parts.items()}
             union_areas = {d: int(mu.area(u)) for d, u in unions.items()}
             ratios = [union_areas[a]/union_areas[b] for a in singles for b in fragments]
@@ -194,5 +272,7 @@ def apply_policy(coco, train_files, ratio_threshold=2., relation_fraction=.25, m
     assert result['images'] == coco['images']
     result['annotation_policy'] = dict(version=VERSION, ratio_threshold=ratio_threshold,
         relation_fraction=relation_fraction, min_intersection=min_intersection,
+        one_to_one_min_shared_pixels=1, one_to_one_tolerance_px=3,
+        one_to_one_agreement_threshold=.5, one_to_one_equal_area='unchanged',
         scope='selected_training_files_only', replacement='canonical_masks_in_each_participating_drawing')
     return result, audit

@@ -6,6 +6,15 @@ of its corresponding fragments; at/above 2× it is discarded in favor of those
 fragments. Only training filenames are transformed; validation and test targets
 retain their original masks. `--annotation-policy none` restores original labels.
 
+The default policy also replaces the larger original mask in isolated one-to-one
+matches when symmetric foreground agreement within 3 native Euclidean pixels is
+strictly below 50%. The smaller original mask is used in the affected drawing;
+sample multiplicity is retained. Any-overlap groups with split/merge ambiguity,
+unmatched masks, equal areas, and agreement at/above 50% are excluded from this
+new rule. Three-drawing comparisons use original masks and preserve unaffected
+drawings. Version `ratio2-one-to-one-3px-v2` invalidates previous derived targets
+and cache identities without overwriting old files.
+
 Policy preparation creates an immutable derived annotation JSON, decision audit
 and manifest under `cache/annotation_policy/<signature>/`. Version, original
 annotation hash and training-file scope determine its identity; its content hash

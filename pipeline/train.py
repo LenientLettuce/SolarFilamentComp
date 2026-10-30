@@ -382,7 +382,8 @@ def parse_args(argv=None):
     p.add_argument("--neg-ratio", type=float, default=0.0, help="empty tiles per positive tile (0 = filament tiles only)")
     p.add_argument("--annotation-policy", choices=("ratio2", "none"), default="ratio2",
                    help="training targets: ratio2 keeps the single mask below 2x fragment-union area, "
-                        "otherwise discards it in favor of the fragments; validation stays original")
+                        "otherwise retains fragments; one-to-one pairs below 50%% foreground "
+                        "agreement within 3px keep the smaller mask; validation stays original")
     p.add_argument("--max-train-tiles", type=int)
     p.add_argument("--max-val-tiles", type=int, help="optional cap; defaults to all selected validation tiles")
     p.add_argument("--max-batches", type=int, help="cap batches per epoch (smoke tests)")

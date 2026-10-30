@@ -105,17 +105,99 @@ def test_three_drawings_conflict_preserved():
     assert audit[0]['decision']=='conflict_unchanged'
 
 
-def test_policy_is_the_working_comparison_algorithm():
+def test_rle_stays_compatible_with_comparison_algorithm():
     path=Path(__file__).with_name('Filament_Cache_Policy_2x_Comparison.ipynb')
     book=nbformat.read(path,as_version=4)
     source=next(c.source for c in book.cells if 'embedded_sources' in c.metadata.get('tags',[]))
     embedded=ast.literal_eval(ast.parse(source).body[0].value)['policy.py']
     original=ast.parse(embedded)
     production=ast.parse(Path(policy.__file__).read_text())
-    for name in ['rle','apply_policy']:
+    for name in ['rle']:
         a=next(n for n in original.body if isinstance(n,ast.FunctionDef) and n.name==name)
         b=next(n for n in production.body if isinstance(n,ast.FunctionDef) and n.name==name)
         assert ast.dump(a)==ast.dump(b)
+
+
+def one_to_one_sample():
+    small = np.zeros((64,64), bool); small[25:30, 5:30] = True
+    large = np.zeros_like(small); large[5:55, 5:55] = True
+    third = np.zeros_like(small); third[24:31, 5:30] = True
+    coco = dict(images=[dict(id=d, file_name='train.jpeg', width=64, height=64)
+                        for d in ['small', 'large']],
+                annotations=[ann(small,'small','s'), ann(large,'large','l')])
+    return coco, small, large, third
+
+
+def test_one_to_one_low_agreement_replaces_larger_and_preserves_source():
+    coco, small, large, _ = one_to_one_sample()
+    original = copy.deepcopy(coco)
+    assert policy.foreground_agreement_3px(*[policy.rle(a,64,64) for a in coco['annotations']]) < .5
+    result, audit = policy.apply_policy(coco, ['train.jpeg'])
+    assert coco == original
+    assert audit[0]['decision'] == 'one_to_one_smaller'
+    assert audit[0]['changed_drawings'] == 1
+    assert len(result['annotations']) == 2
+    assert np.array_equal(union(result,'small'), small)
+    assert np.array_equal(union(result,'large'), small)
+    assert 'l' not in {a['id'] for a in result['annotations']}
+    untouched, audit = policy.apply_policy(coco, ['other.jpeg'])
+    assert untouched['annotations'] == original['annotations'] and not audit
+
+
+@pytest.mark.parametrize('score,changed',[(.499999,True),(.5,False),(.500001,False)])
+def test_one_to_one_strict_threshold(score, changed, monkeypatch):
+    coco, small, large, _ = one_to_one_sample()
+    monkeypatch.setattr(policy,'foreground_agreement_3px',lambda *args:score)
+    result, _ = policy.apply_policy(coco,['train.jpeg'])
+    assert np.array_equal(union(result,'large'), small if changed else large)
+
+
+def test_one_to_one_three_drawings_keeps_good_third_drawing():
+    coco, small, _, third = one_to_one_sample()
+    coco['images'].append(dict(id='third',file_name='train.jpeg',width=64,height=64))
+    coco['annotations'].append(ann(third,'third','t'))
+    result, audit = policy.apply_policy(coco,['train.jpeg'])
+    assert len(audit) == 1 and audit[0]['changed_drawings'] == 1
+    assert np.array_equal(union(result,'large'), small)
+    assert np.array_equal(union(result,'third'), third)
+
+
+def test_one_to_one_excludes_unmatched_and_even_tiny_splits():
+    coco, _, _, _ = one_to_one_sample()
+    # One shared pixel is sufficient to reject this component as a 1:1 match,
+    # even though it does not qualify for the legacy split/merge rule.
+    fragment = np.zeros((64,64),bool); fragment[50,50] = True
+    coco['annotations'].append(ann(fragment,'small','fragment'))
+    result, audit = policy.apply_policy(coco,['train.jpeg'])
+    assert result['annotations'] == coco['annotations'] and not audit
+    coco['annotations'] = coco['annotations'][:2]
+    disjoint = np.zeros((64,64),bool); disjoint[0:3,0:3] = True
+    coco['annotations'][0] = ann(disjoint,'small','s')
+    result, audit = policy.apply_policy(coco,['train.jpeg'])
+    assert result['annotations'] == coco['annotations'] and not audit
+
+
+def test_foreground_metric_euclidean_tolerance():
+    a = np.zeros((64,64),bool); a[10:20,10:20] = True
+    b = np.zeros_like(a); b[10:20,13:23] = True
+    encode = lambda x: mu.encode(np.asfortranarray(x.astype('uint8')))
+    assert policy.foreground_agreement_3px(encode(a),encode(b)) == 1
+    b = np.zeros_like(a); b[10:20,14:24] = True
+    assert policy.foreground_agreement_3px(encode(a),encode(b)) == pytest.approx(.9)
+
+
+def test_one_to_one_equal_area_and_three_drawing_replacement_chain(monkeypatch):
+    coco, small, _, third = one_to_one_sample()
+    monkeypatch.setattr(policy,'foreground_agreement_3px',lambda *args:.1)
+    coco['annotations'][1] = ann(small,'large','l')
+    result, audit = policy.apply_policy(coco,['train.jpeg'])
+    assert result['annotations'] == coco['annotations'] and not audit
+    coco, small, _, third = one_to_one_sample()
+    coco['images'].append(dict(id='third',file_name='train.jpeg',width=64,height=64))
+    coco['annotations'].append(ann(third,'third','t'))
+    result, audit = policy.apply_policy(coco,['train.jpeg'])
+    assert audit[0]['changed_drawings'] == 2
+    assert all(np.array_equal(union(result,d),small) for d in ['small','large','third'])
 
 
 def test_train_prepares_policy_before_model_without_training(tmp_path,monkeypatch):

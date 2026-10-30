@@ -438,6 +438,8 @@ def check_saved_inference_settings():
         assert settings["tile_size"] == 256 and settings["tta"] is True
         assert settings["inference_mode"] == "seeded" and settings["seed_budget"] == 32
         assert settings["component_filter"]["max_span"] == 300
+        assert settings['component_selection'] == dict(enabled=True, min_area=100, neighbor_gap=12)
+        assert 'enabled' in settings['bridge'] and settings['inference_schema_version'] == 2
         assert validation_predict.call_args.kwargs["stride"] == 128
         assert validation_predict.call_args.kwargs["tta"] is True
         assert not validation_predict.call_args.kwargs["candidate_mask"].any()
@@ -454,6 +456,9 @@ def check_saved_inference_settings():
         assert arguments[6] == settings["component_filter"]
         assert submission_predict.call_args.kwargs["inference_mode"] == settings["inference_mode"]
         assert submission_predict.call_args.kwargs["seed_budget"] == settings["seed_budget"]
+        assert submission_predict.call_args.kwargs['component_selection'] == settings['component_selection']
+        assert submission_predict.call_args.args[3]['bridge'] == settings['bridge']
+        assert submission_predict.call_args.kwargs['batch_size'] == settings['batch_size']
 
 
 def check_instances():

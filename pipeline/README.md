@@ -53,14 +53,25 @@ available. The comparison explicitly builds the resize-first reference even thou
 production now defaults to projection-first. Its full training checkpoints also
 load through the ordinary pipeline inference loader.
 
-Training now defaults to the tested **2× annotation policy** (`--annotation-policy ratio2`).
+Training defaults to the **2× plus one-to-one agreement policy** (`--annotation-policy ratio2`).
 Below 2× single-mask / fragment-union area, retain the single mask. At exactly
 2× and above, discard the whole mask and retain the original smaller fragments.
 The chosen masks replace the disputed group in each participating training drawing;
 no new bridges or hulls are painted. Original validation/test annotations and PQ
-scoring stay unchanged. Matching, three-rater conflict handling and candidate
-selection are the same as the standalone comparison notebook. Conflicting
+scoring stay unchanged. Split/merge matching, three-rater conflict handling and
+candidate selection follow the standalone comparison notebook. Conflicting
 three-rater choices are left unchanged and included in the audit.
+
+Additionally, original masks in isolated one-to-one overlap components are compared
+using symmetric foreground support within 3 native Euclidean pixels. If agreement
+is strictly below 50%, the larger annotation is replaced by the smaller original
+annotation in that drawing, preserving per-drawing sample multiplicity. Any shared
+pixel links masks for this rule; groups containing multiple masks from one drawing
+are excluded. Unmatched masks, scores at/above 50%, and equal-area pairs stay unchanged.
+For three drawings, compare original masks and resolve replacement chains toward
+smaller masks; an unaffected third drawing is preserved. Decisions are audited as
+`one_to_one_smaller`. Policy version `ratio2-one-to-one-3px-v2` creates separate caches
+and prevents notebook reuse of checkpoints trained under the previous policy.
 
 Include **`annotation_policy.py`** in the pipeline ZIP. Training writes a derived
 annotation JSON and `audit.csv` under `CACHE_DIR/annotation_policy/<signature>/`;
@@ -203,16 +214,53 @@ The cache codec signature creates a separate cache path from older compressed
 image or uint8-mask caches. Rebuild old caches through the pipeline;
 the dataset rejects older codecs with a rebuild message.
 
-Inference defaults to `--inference-mode seeded --seed-budget 32 --tta`: retain
-the original top-2% component-selected base crops, add up to 32 crops centered
-on independent dark seeds/body support, average original/horizontal/vertical
-predictions, then Hann-blend every crop (also at stride 256). Input remains raw
-grayscale /255. No confidence cutoff or boundary erosion is introduced.
-Use `--inference-mode grid` for the original selection/blending.
-Validation shares the crop planner with predictions and coverage diagnostics;
-its postprocessing JSON saves mode/budget for submission to reuse. Older JSONs
-without mode/budget use seeded/32 defaults; revalidate their thresholds for
-this inference or select grid for a legacy comparison.
+Inference defaults to `--inference-mode seeded --seed-budget 32 --tta` with
+cleaner component selection on both base and strong-seed routes. After the
+existing top-2% base selection and >=12px strong-seed extraction, retain
+components >=100 pixels and smaller components within 12 pixels of another
+original candidate. Nearby small components can preserve each other. Distances
+use nearest foreground pixel centers at native resolution. Seed body groups
+keep only surviving strong-seed centers and retain their original ordering.
+The model receives raw grayscale /255 in 256x256 crops, with three-view TTA and
+Hann blending. Cleanup selects crops; it does not mask pixels inside a crop.
+An explicit `candidate_mask` overrides base selection/cleanup, while seeded
+mode still cleans its independently detected seeds. `grid` disables seed crops;
+use `--no-clean-components --inference-mode grid` for the legacy grid selector.
+
+Output processing runs in this order: high threshold, supported low-threshold
+bridges, optional closing, connected instances, final area cutoff. The tested
+starting preset is high threshold 0.65, low threshold 0.30, max gap 12 pixels,
+initiating chunks >=100 pixels, bridge radius 2, local search margin 20, and
+output area cutoff 475 pixels. The input 100-pixel cutoff and output bridge
+100-pixel initiating size are separate settings.
+
+`python -m pipeline.evaluate --checkpoint <checkpoint>` now performs a joint
+PQ sweep using freshly inferred cleaned-input maps. Default search values:
+prediction thresholds 0.55/0.60/0.65/0.70/0.75, area cutoffs
+250/400/475/550/650, closing 0, bridge low thresholds 0.25/0.30/0.40, gaps
+8/12/24, initiating area 100 and bridge radius 2. A no-bridge control is always
+included; equal PQ prefers no bridges. Thus the tested 0.65/475/0.30/12 preset
+is represented, while a future model can choose different settings by PQ.
+
+Configure the input policy with `--selection-min-area`,
+`--selection-neighbor-gap`, and `--[no-]clean-components`. Input settings are
+fixed during each run: changing them requires fresh model inference and a new
+PQ sweep. Tune output bridges with `--bridge-low-thresholds`,
+`--bridge-max-gaps`, `--bridge-seed-min-areas`, `--bridge-radii`, and
+`--bridge-path-box-margin`; `--no-bridge` excludes bridge candidates.
+
+`best_postprocess.json` schema 2 saves cleaner selection, the complete chosen
+bridge configuration (including enabled/disabled), threshold, area cutoff,
+closing, raw component filter, mode/budget, stride, TTA, and inference batch
+size. `sweep.csv` records both input policy and every bridge candidate. The
+selected PQ and counts are checked against the independent COCO RLE scorer.
+Use `python -m pipeline.predict --checkpoint <checkpoint> --postprocess
+<best_postprocess.json> --out submission.csv` to reproduce validation settings;
+the notebook does this automatically. CLI overrides require revalidation for a
+comparable PQ. Omit `--postprocess` to use the new tested preset. Older saved
+JSONs without cleaner-selection/bridge fields keep both disabled, preserving
+their original behavior. Historical direct calls to `probability_to_instances`
+also retain non-bridged behavior unless a bridge dictionary is supplied.
 
 Checks from the repository:
 

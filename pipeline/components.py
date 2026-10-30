@@ -13,6 +13,8 @@ from collections import deque
 import cv2
 import numpy as np
 
+from pipeline.inference_settings import component_selection_settings
+
 DEFAULT_COMPONENT_FILTER = {
     "intensity_tolerance": 8,
     "max_span": 300,
@@ -211,3 +213,50 @@ def centered_seed_coords(shape, groups, known=(), budget=32, tile=256):
                 if len(selected) >= budget:
                     return selected
     return selected
+
+
+def filter_small_components(mask, min_area=100, neighbor_gap=12):
+    """Keep large components and small ones near another selected component.
+
+    Eight-connected component areas and Euclidean foreground-center distances
+    are measured at native resolution. Proximity is checked against the original
+    mask, so a pair of small components can preserve each other. No dilation or
+    connecting pixels are added. neighbor_gap=0 is the hard area-cutoff control.
+    """
+    if min_area < 1 or neighbor_gap < 0:
+        raise ValueError('min_area must be positive and neighbor_gap nonnegative')
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype('uint8'), connectivity=8)
+    keep = stats[:, 4] >= min_area
+    keep[0] = False
+    for ident in range(1, count):
+        if keep[ident] or not neighbor_gap:
+            continue
+        x, y, w, h, _ = stats[ident]
+        x0, y0 = max(0, x-neighbor_gap), max(0, y-neighbor_gap)
+        x1, y1 = min(mask.shape[1], x+w+neighbor_gap), min(mask.shape[0], y+h+neighbor_gap)
+        patch = labels[y0:y1, x0:x1]
+        other = (patch != 0) & (patch != ident)
+        if other.any():
+            distances = cv2.distanceTransform((~other).astype('uint8'), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+            keep[ident] = distances[patch == ident].min() <= neighbor_gap
+    return keep[labels], dict(components_before=count-1, components_after=int(keep.sum()),
+                             pixels_before=int(mask.sum()), pixels_after=int(stats[keep, 4].sum()))
+
+
+def restrict_groups(groups, retained_seeds):
+    """Preserve original body-group ordering, but only center retained seeds."""
+    result = []
+    for group in groups:
+        centers = [(y, x) for y, x in group['centers'] if retained_seeds[y, x]]
+        if centers:
+            result.append({**group, 'centers': centers})
+    return result
+
+
+def select_inference_mask(image, component_filter=None, component_selection=None):
+    """Base crop mask with the same configurable cleanup used by submission."""
+    config = component_selection_settings(component_selection)
+    mask = select_component_mask(image, **(component_filter or {}))
+    if config['enabled']:
+        mask, _ = filter_small_components(mask, config['min_area'], config['neighbor_gap'])
+    return mask

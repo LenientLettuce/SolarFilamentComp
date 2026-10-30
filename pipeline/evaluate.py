@@ -22,6 +22,7 @@ writes sweep.csv, best_postprocess.json and matched_ious.csv next to the checkpo
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import tempfile
 from contextlib import ExitStack
@@ -33,7 +34,10 @@ import torch
 from pycocotools import mask as mask_utils
 from tqdm.auto import tqdm
 
-from pipeline.components import DEFAULT_COMPONENT_FILTER, select_component_mask
+from pipeline.components import DEFAULT_COMPONENT_FILTER, select_inference_mask
+from pipeline.inference_settings import (DEFAULT_BRIDGE,
+                                         component_selection_settings, bridge_settings)
+from pipeline.bridge_postprocessing import bridge_variants
 from pipeline.data import (
     IMAGE_SIZE,
     TRAIN_IMAGES,
@@ -47,7 +51,7 @@ from pipeline.data import (
 )
 from pipeline.models import load_checkpoint
 from pipeline.predict import (TILE_SIZE, predict_probability, probability_to_instances,
-                              inference_tile_coords, DEFAULT_INFERENCE_MODE, DEFAULT_SEED_BUDGET)
+                              binary_to_labels, inference_tile_coords, DEFAULT_INFERENCE_MODE, DEFAULT_SEED_BUDGET)
 
 IOU_THRESHOLD = 0.5
 RELATION_OVERLAP = 0.5
@@ -119,21 +123,72 @@ def score(predictions: dict[str, list[dict]], gt: dict[str, list[list[dict]]]) -
     }
 
 
-def sweep(prob_maps: dict[str, np.ndarray], gt, thresholds, min_areas, close_pxs) -> pd.DataFrame:
-    """Score every post-processing combination; components are extracted once per (threshold, close)."""
-    rows = []
+def sweep(prob_maps, gt, thresholds, min_areas, close_pxs, bridges=None):
+    """Joint PQ sweep; bridge before filtering, with exact per-drawing matching.
+
+    A missing bridges argument preserves historical callers. CLI evaluation
+    supplies disabled and enabled bridge candidates, including the tested preset.
+    Labels/intersections are reused over all area cutoffs; no full-frame RLE
+    encoding is needed for each candidate. The winner uses the reference scorer.
+    """
+    bridges = [None] if bridges is None else bridges
+    configs = []
     for threshold in thresholds:
-        for close_px in close_pxs:
-            encoded = {}
-            for name, prob in prob_maps.items():
-                masks = probability_to_instances(prob, threshold, min(min_areas), close_px)
-                encoded[name] = [(int(m.sum()), encode(m)) for m in masks]
-            for min_area in min_areas:
-                preds = {n: [r for a, r in items if a >= min_area] for n, items in encoded.items()}
-                result = score(preds, gt)
-                result.pop("matched_ious")
-                rows.append({"threshold": threshold, "close_px": close_px, "min_area": min_area, **result})
-    return pd.DataFrame(rows).sort_values("pq", ascending=False, ignore_index=True)
+        for close in close_pxs:
+            seen = set()
+            for bridge in bridges:
+                if bridge is not None and bridge.get('enabled', True) and bridge.get('low_threshold', .3) >= threshold:
+                    continue
+                config = bridge_settings(bridge, threshold)
+                key = tuple(config.items())
+                if key not in seen:
+                    configs.append((threshold, close, config))
+                    seen.add(key)
+    if not configs or not min_areas:
+        raise ValueError('Sweep requires valid thresholds, bridge settings and area cutoffs')
+    totals = {(i, area): np.zeros(7) for i in range(len(configs)) for area in min_areas}
+    groups = {}
+    for i, (threshold, close, bridge) in enumerate(configs):
+        groups.setdefault((threshold, close), []).append((i, bridge))
+    for name, drawings in tqdm(gt.items(), desc='PQ postprocessing sweep'):
+        pixels = [[np.flatnonzero(mask_utils.decode(rle).ravel()) for rle in drawing] for drawing in drawings]
+        def variants():
+            for (threshold, close), group in groups.items():
+                masks = bridge_variants(prob_maps[name], threshold, [config for _,config in group])
+                for (i, _), binary in zip(group, masks):
+                    yield i, binary, close
+        for i, binary, close in variants():
+            labels, areas = binary_to_labels(binary, 1, close)
+            for drawing in pixels:
+                gt_areas = np.array([len(p) for p in drawing])
+                inter = np.stack([np.bincount(labels.ravel()[p], minlength=len(areas)+1)[1:]
+                                  for p in drawing], axis=1) if drawing else np.zeros((len(areas), 0))
+                ious = inter / np.maximum(areas[:, None]+gt_areas[None, :]-inter, 1)
+                pairs = sorted(zip(*np.nonzero(ious > IOU_THRESHOLD)), key=lambda pg: -ious[pg])
+                for area in min_areas:
+                    keep = areas >= max(1, area)
+                    used_p, used_g, matches = set(), set(), []
+                    for p, g in pairs:
+                        if keep[p] and p not in used_p and g not in used_g:
+                            used_p.add(p); used_g.add(g); matches.append(float(ious[p, g]))
+                    related = inter[keep] >= RELATION_OVERLAP*np.minimum(areas[keep, None], gt_areas[None, :])
+                    tp = len(matches)
+                    totals[(i, area)] += (tp, int(keep.sum())-tp, len(drawing)-tp,
+                                         sum(matches), sum(2*v/(1+v) for v in matches),
+                                         int((related.sum(axis=0)>=2).sum()), int((related.sum(axis=1)>=2).sum()))
+    rows = []
+    for (i, area), (tp, fp, fn, si, sd, one, many) in totals.items():
+        threshold, close, bridge = configs[i]
+        denom = tp+.5*fp+.5*fn
+        rows.append(dict(threshold=threshold, close_px=close, min_area=area,
+                         **{'bridge_'+k: v for k,v in bridge.items()},
+                         pq=si/denom if denom else 1., sq=si/tp if tp else 0.,
+                         rq=tp/denom if denom else 1., matched_dice_mean=sd/tp if tp else 0.,
+                         precision=tp/(tp+fp) if tp+fp else 0., recall=tp/(tp+fn) if tp+fn else 0.,
+                         tp=int(tp), fp=int(fp), fn=int(fn), one_to_many=int(one), many_to_one=int(many)))
+    # Stable ties prefer no bridges, smaller closing, and less aggressive gap sizes.
+    return pd.DataFrame(rows).sort_values(['pq', 'bridge_enabled', 'close_px', 'bridge_max_gap'],
+                                          ascending=[False, True, True, True], kind='stable', ignore_index=True)
 
 
 def main(argv=None):
@@ -143,10 +198,21 @@ def main(argv=None):
     p.add_argument("--max-files", type=int, help="evaluate on the first N validation files only")
     p.add_argument("--data-fraction", type=data_fraction, default=1.0)
     p.add_argument("--seed", type=int, default=42, help="file subset seed (match training)")
-    p.add_argument("--thresholds", type=float, nargs="+", default=[0.3, 0.4, 0.5, 0.6, 0.7])
-    p.add_argument("--min-areas", type=int, nargs="+", default=[25, 50, 100, 200, 400, 800])
-    p.add_argument("--close-px", type=int, nargs="+", default=[0, 2])
+    p.add_argument("--thresholds", type=float, nargs="+", default=[0.55, 0.6, 0.65, 0.7, 0.75])
+    p.add_argument("--min-areas", type=int, nargs="+", default=[250, 400, 475, 550, 650])
+    p.add_argument("--close-px", type=int, nargs="+", default=[0])
+    p.add_argument("--clean-components", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--selection-min-area", type=int, default=100)
+    p.add_argument("--selection-neighbor-gap", type=int, default=12)
+    p.add_argument("--bridge", action=argparse.BooleanOptionalAction, default=True,
+                   help="include supported bridges in the PQ sweep alongside a no-bridge control")
+    p.add_argument("--bridge-low-thresholds", type=float, nargs='+', default=[.25, .3, .4])
+    p.add_argument("--bridge-max-gaps", type=int, nargs='+', default=[8, 12, 24])
+    p.add_argument("--bridge-seed-min-areas", type=int, nargs='+', default=[100])
+    p.add_argument("--bridge-radii", type=int, nargs='+', default=[2])
+    p.add_argument("--bridge-path-box-margin", type=int, default=20)
     p.add_argument("--stride", type=int, default=TILE_SIZE)
+    p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--inference-mode", choices=("seeded", "grid"), default=DEFAULT_INFERENCE_MODE)
     p.add_argument("--seed-budget", type=int, default=DEFAULT_SEED_BUDGET)
     p.add_argument("--examples", type=int, default=3, help="maximum examples in each best/average/worst gallery")
@@ -156,6 +222,17 @@ def main(argv=None):
     if args.data_fraction == 0:
         print("Validation skipped: data fraction is 0.")
         return
+    cleanup = component_selection_settings(dict(enabled=args.clean_components,
+                min_area=args.selection_min_area, neighbor_gap=args.selection_neighbor_gap))
+    bridges = [bridge_settings(None)]
+    if args.bridge:
+        for low, gap, seed_area, radius in itertools.product(args.bridge_low_thresholds, args.bridge_max_gaps,
+                                                            args.bridge_seed_min_areas, args.bridge_radii):
+            candidate = dict(enabled=True, low_threshold=low, max_gap=gap, seed_min_area=seed_area,
+                             bridge_radius=radius, path_box_margin=args.bridge_path_box_margin)
+            # Validate even candidates skipped for a low prediction threshold.
+            bridge_settings(candidate, 1.)
+            bridges.append(candidate)
     out_dir = args.out_dir or args.checkpoint.parent
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -173,9 +250,10 @@ def main(argv=None):
         prob_maps, selection = {}, {}
         for name in tqdm(files, desc="validation probabilities"):
             image = load_gray(TRAIN_IMAGES / name)
-            candidate = select_component_mask(image, **DEFAULT_COMPONENT_FILTER)
+            candidate = select_inference_mask(image, DEFAULT_COMPONENT_FILTER, cleanup)
             coords = inference_tile_coords(image, candidate, stride=args.stride,
-                                          inference_mode=args.inference_mode, seed_budget=args.seed_budget)
+                                          inference_mode=args.inference_mode, seed_budget=args.seed_budget,
+                                          component_selection=cleanup)
             coverage = np.zeros_like(candidate)
             for y, x in coords:
                 coverage[y:y + TILE_SIZE, x:x + TILE_SIZE] = True
@@ -184,27 +262,40 @@ def main(argv=None):
             # the threshold and disagree with submission's float32 probabilities.
             probability_path = Path(temporary) / f"{len(prob_maps):06d}.npy"
             np.save(probability_path, predict_probability(model, image, device, stride=args.stride,
+                                                           batch_size=args.batch_size,
                                                            tta=args.tta, candidate_mask=candidate,
                                                            inference_mode=args.inference_mode,
-                                                           seed_budget=args.seed_budget))
+                                                           seed_budget=args.seed_budget, component_selection=cleanup))
             prob_maps[name] = np.load(probability_path, mmap_mode="r")
             resources.callback(prob_maps[name]._mmap.close)
 
-        table = sweep(prob_maps, gt, args.thresholds, args.min_areas, args.close_px)
+        table = sweep(prob_maps, gt, args.thresholds, args.min_areas, args.close_px, bridges)
+        table['selection_enabled'] = cleanup['enabled']
+        table['selection_min_area'] = cleanup['min_area']
+        table['selection_neighbor_gap'] = cleanup['neighbor_gap']
         table.to_csv(out_dir / "sweep.csv", index=False)
         best = table.iloc[0]
+        selected_bridge = {key: best['bridge_'+key] for key in DEFAULT_BRIDGE}
+        selected_bridge['enabled'] = bool(selected_bridge['enabled'])
         postprocess = {"threshold": float(best.threshold), "min_area": int(best.min_area),
                        "close_px": int(best.close_px), "val_pq": float(best.pq), "val_files": len(files),
                        "stride": args.stride, "tta": args.tta, "tile_size": TILE_SIZE,
                        "component_filter": dict(DEFAULT_COMPONENT_FILTER),
+                       "component_selection": cleanup,
+                       "bridge": bridge_settings(selected_bridge, float(best.threshold)),
+                       "inference_schema_version": 2,
                        "inference_mode": args.inference_mode, "seed_budget": args.seed_budget,
+                       "batch_size": args.batch_size,
                        "data_fraction": args.data_fraction, "seed": args.seed}
         (out_dir / "best_postprocess.json").write_text(json.dumps(postprocess, indent=2))
 
         preds = {name: [encode(m) for m in probability_to_instances(prob, postprocess["threshold"],
-                                                                    postprocess["min_area"], postprocess["close_px"])]
+                                                                    postprocess["min_area"], postprocess["close_px"],
+                                                                    bridge=postprocess['bridge'])]
                  for name, prob in prob_maps.items()}
         final = score(preds, gt)
+        assert np.isclose(final['pq'], best.pq, atol=1e-12, rtol=0)
+        assert all(final[key] == int(best[key]) for key in ['tp', 'fp', 'fn'])
         pd.DataFrame({"iou": final.pop("matched_ious")}).to_csv(out_dir / "matched_ious.csv", index=False)
         (out_dir / "instance_metrics.json").write_text(json.dumps(final, indent=2))
         from pipeline.report import validation_diagnostics
