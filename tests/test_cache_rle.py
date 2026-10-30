@@ -1,7 +1,6 @@
 """Exercise real cache writing and dataset loading across the RLE codec change."""
 import json
 import sqlite3
-import zlib
 
 import numpy as np
 import pytest
@@ -11,7 +10,8 @@ from pycocotools import mask as mu
 from pipeline import cache
 
 
-def test_rle_cache_roundtrip_resume_and_legacy_rejection(tmp_path):
+@pytest.mark.parametrize('legacy_codec', ['zlib-uint8-v1', 'zlib-image-coco-rle-mask-v1'])
+def test_rle_cache_roundtrip_resume_and_legacy_rejection(tmp_path, legacy_codec):
     image = np.arange(16 * 24, dtype=np.uint8).reshape(16, 24)
     Image.fromarray(image).save(tmp_path / 'image.png')
     expected = np.zeros_like(image)
@@ -38,7 +38,7 @@ def test_rle_cache_roundtrip_resume_and_legacy_rejection(tmp_path):
             tile = expected[y:y+8, x:x+8]
             # Check direct RLE bytes, with no zlib wrapper or JSON overhead.
             assert mask_blob == mu.encode(np.asfortranarray(tile))['counts']
-            assert zlib.decompress(image_blob) == image[y:y+8, x:x+8].tobytes()
+            assert image_blob == image[y:y+8, x:x+8].tobytes()
             actual_image, actual_mask, metadata = dataset[i]
             np.testing.assert_array_equal(actual_mask[0].numpy(), tile)
             np.testing.assert_allclose(actual_image[0].numpy(), image[y:y+8, x:x+8] / 255, atol=1e-7)
@@ -47,7 +47,7 @@ def test_rle_cache_roundtrip_resume_and_legacy_rejection(tmp_path):
         dataset.close()
 
     # An explicit legacy path must neither be reused for builds nor misdecoded.
-    config['codec'] = 'zlib-uint8-v1'
+    config['codec'] = legacy_codec
     legacy_signature = cache.config_hash(config)
     with sqlite3.connect(path) as db:
         db.execute("UPDATE metadata SET value=? WHERE key='config'", (json.dumps(config),))

@@ -2,7 +2,7 @@
 
 The SQLite database is both the manifest (sample_id -> row) and the payload store.
 Only one source image/drawing is decoded while building (including its instance
-masks for dense crop planning). Images use zlib; masks store COCO RLE counts
+masks for dense crop planning). Images store raw uint8 bytes; masks store COCO RLE counts
 directly, without an additional compression layer, and decode per Dataset read.
 """
 
@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 import sqlite3
-import zlib
 from collections import defaultdict
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
@@ -34,7 +33,7 @@ except ImportError:
 
 CACHE_SCHEMA_VERSION = 1
 DEFAULT_TILE_SIZE = 256
-CODEC = "zlib-image-coco-rle-mask-v1"
+CODEC = "raw-uint8-image-coco-rle-mask-v1"
 RASTERIZER = "pycocotools-coco-v1"
 
 
@@ -200,7 +199,6 @@ def build_cache(
     images_dir: str | Path,
     cache_path: str | Path,
     tile_size: int = DEFAULT_TILE_SIZE,
-    compression_level: int = 3,
     source_image_ids: Iterable[str] | None = None,
     *,
     dense_image_ids: Iterable[str] = (),
@@ -219,8 +217,6 @@ def build_cache(
     cache_path = Path(cache_path).resolve()
     if tile_size <= 0:
         raise ValueError("tile_size must be positive")
-    if not 0 <= compression_level <= 9:
-        raise ValueError("compression_level must be between 0 and 9")
 
     dense_image_ids = set(map(str, dense_image_ids))
     config = preprocessing_config(annotation_path, tile_size, dense_image_ids=dense_image_ids)
@@ -361,7 +357,7 @@ def build_cache(
                             tile_size,
                             int(positive_pixels > 0),
                             positive_pixels,
-                            sqlite3.Binary(zlib.compress(image_tile.tobytes(), compression_level)),
+                            sqlite3.Binary(image_tile.tobytes()),
                             sqlite3.Binary(mask_utils.encode(np.asfortranarray(mask_tile))["counts"]),
                         )
                     )
@@ -458,7 +454,7 @@ class CachedFilamentTileDataset(Dataset):
                 self.close()
                 raise ValueError(
                     "Unsupported cache codec. Rebuild with default_cache_path() "
-                    "to create a cache with COCO RLE masks."
+                    "to create a cache with raw uint8 images and COCO RLE masks."
                 )
             self._connection_pid = pid
         return self._connection
@@ -476,7 +472,7 @@ class CachedFilamentTileDataset(Dataset):
         if row is None:
             raise KeyError(f"Sample is absent from cache: {sample_id}")
         image_blob, mask_blob, height, width = row[:4]
-        image = np.frombuffer(zlib.decompress(image_blob), dtype=np.uint8).reshape(height, width).copy()
+        image = np.frombuffer(image_blob, dtype=np.uint8).reshape(height, width).copy()
         mask = mask_utils.decode({"size": [height, width], "counts": mask_blob})
         image_tensor = torch.from_numpy(image).float().unsqueeze(0).div_(255.0)
         mask_tensor = torch.from_numpy(mask).float().unsqueeze(0)

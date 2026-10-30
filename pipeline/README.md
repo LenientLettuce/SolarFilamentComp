@@ -1,5 +1,25 @@
 # Run Pipeline.ipynb on Kaggle
 
+Training now defaults to **0.2 BCE + 0.8 Soft IoU**, with IoU smoothing 0.5
+and float32 per-tile reductions, averaged equally across deep-supervision heads.
+This applies to UNet3Plus and U-Net. No Lovasz term is included.
+`LOSS="bce_dice"` / `--loss bce_dice` restores each model's baseline loss.
+
+The default **triangular CyclicLR** runs from `1e-4` to `5e-3` and back,
+with two training epochs per half-cycle and unchanged Adam momentum.
+Notebook controls are `LR_SCHEDULE`, `CLR_MIN_LR`, `CLR_MAX_LR`, and
+`CLR_HALF_CYCLE_EPOCHS`; CLI equivalents are `--lr-schedule`, `--clr-min-lr`,
+`--clr-max-lr`, and `--clr-half-cycle-epochs`. Half-cycles use batches per
+worker (respecting `--max-batches`), so DDP does not multiply cycle length.
+The scheduler advances after successful optimizer updates, skips AMP overflows,
+and stays fixed during validation. `LR_SCHEDULE="constant"` /
+`--lr-schedule constant` uses `LEARNING_RATE` / `--lr` instead.
+History records starting, last-used and next LR plus successful/skipped updates;
+checkpoints save the loss recipe, cycle configuration and scheduler state.
+Notebook run names and reuse checks distinguish loss and schedule settings.
+Best checkpoints still use validation tile Dice; IoU is also reported.
+
+
 New UNet3Plus training uses **projection before upsampling** from the projection
 comparison notebook. Each upsampling path applies its existing Conv/BatchNorm/ReLU
 on the source grid, then bilinearly resizes the projected features. Pooling paths
@@ -76,10 +96,17 @@ equal-sample cap on normal training: ordinary positive-tile sampling is retained
    validation count. `DEADLINE_CHECK_STEPS=16` checks the budget on the same
    completed-step schedule on every rank, with a check immediately after the
    guaranteed first batch. Up to N batches (including compilation during those
-   batches), final validation and saving can exceed the soft deadline. Set N=1
+   batches), final validation and saving can exceed the soft deadline with constant LR. Set N=1
    for the original cadence. Checks finish queued work on the current CUDA
    stream before sampling the clock; DDP then shares one stop decision.
-   At least one optimizer batch runs.
+   At least one optimizer batch runs. CLR boundaries are also checked so the
+   stop cadence cannot skip past the end of a pending cycle.
+   With cyclical LR, the time limit requests a stop at the end of the current
+   full up/down cycle, when LR returns to its minimum. The pending stop persists
+   across epochs and counts only successful optimizer updates. No new cycle is
+   started after that boundary. This can exceed the budget by the remaining
+   cycle duration plus validation/saving; `NUM_EPOCHS` / `--epochs` remains a
+   hard cap. Constant LR retains the batch-level soft stop.
    Partial final epochs are validated; downstream stages load `best_model.pth`,
    selected by mean validation-tile Dice, rather than the last checkpoint.
 
@@ -171,9 +198,9 @@ target metadata. Existing checkpoints are not retrained automatically.
 
 Cached mask tiles store COCO RLE `counts` bytes directly in SQLite, with no
 additional zlib compression. Height and width come from the existing tile
-columns. Images still use zlib-compressed uint8 bytes; `compression_level`
-applies only to images. The cache codec signature creates a separate cache
-path from older uint8-mask caches. Rebuild old caches through the pipeline;
+columns. Images store raw uint8 bytes with no compression or decompression step.
+The cache codec signature creates a separate cache path from older compressed
+image or uint8-mask caches. Rebuild old caches through the pipeline;
 the dataset rejects older codecs with a rebuild message.
 
 Inference defaults to `--inference-mode seeded --seed-budget 32 --tta`: retain

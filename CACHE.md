@@ -24,7 +24,10 @@ Existing caches and model weights are retained; retrain to learn COCO targets.
 
 `filament_cache.py` replaces the notebook's in-memory `all_tiles` payload with a
 single SQLite file. The database is both a manifest and a data store: each stable
-`sample_id` maps to one compressed image/mask tile and its source metadata.
+`sample_id` maps to raw uint8 image bytes, COCO RLE mask counts, and source metadata.
+Images have no compression or decompression step. The codec signature selects a
+new cache path automatically; existing compressed caches are retained and must
+be rebuilt before use with the current dataset reader.
 
 Build (or resume) the default 256-pixel cache:
 

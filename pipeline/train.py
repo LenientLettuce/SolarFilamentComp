@@ -9,8 +9,8 @@ Differences from ``old/AnalyzeFilaments.ipynb``, each fixing a problem found in 
 * tiles come from the persistent cache (``pipeline/cache.py``), one sample per annotator drawing;
 * random flips and 90-degree rotations (the metric ignores chirality, so mirroring is safe).
 
-UNet3Plus uses the comparison notebook's per-tile BCE/Dice and deep supervision.
-The original U-Net remains available with --model unet; its loss is unchanged. Optional model compilation
+Training defaults to per-tile 0.2 BCE + 0.8 Soft IoU and triangular cyclical LR.
+Use --loss bce_dice --lr-schedule constant to reproduce baseline objectives. Optional model compilation
 and fused Adam use the optimizations measured by UNet_Training_Optimizations.ipynb.
 Checkpoints always store the original model's weights for ordinary inference.
 With --ddp, multiple CUDA GPUs use one process each (NCCL), a shared global batch
@@ -65,7 +65,7 @@ from pipeline.data import (
     load_coco,
     load_or_make_split,
 )
-from pipeline.models import BCEDiceLoss, ModelWithLoss, UNet3Plus, UNet3PlusLoss, build_model
+from pipeline.models import BCESoftIoULoss, BCEDiceLoss, ModelWithLoss, UNet3Plus, UNet3PlusLoss, build_model
 from pipeline.crops import CROP_POLICY
 from pipeline.metrics import metrics_from_counts
 from pipeline.annotation_policy import prepare_training_annotations
@@ -165,21 +165,43 @@ def tile_confusion_counts(logits, masks):
     return tp, fp, fn, tn
 
 
+def deadline_stop_ready(lr_scheduler, state, expired):
+    """Latch expiry and finish the current triangular cycle, across epochs.
+
+    Constant LR retains batch-level stopping. At an existing cycle boundary
+    no additional cycle is needed; update zero still guarantees one full cycle.
+    """
+    if not expired and not state:
+        return False
+    if lr_scheduler is None:
+        return expired
+    cycle_updates = int(lr_scheduler.total_size)
+    update = lr_scheduler.last_epoch
+    if "stop_after_update" not in state:
+        state["stop_after_update"] = max(1, math.ceil(update / cycle_updates)) * cycle_updates
+    return update >= state["stop_after_update"]
+
+
 def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max_batches=None, desc="",
               distributed=False, progress=True, return_metrics=False, deadline=None, ensure_batch=False,
               deadline_check_steps=1, progress_interval=5.0, model_with_loss=False,
-              profile_trace=None, profile_steps=0):
+              profile_trace=None, profile_steps=0, lr_scheduler=None, deadline_state=None):
     """Train/evaluate, measuring every tile's Dice/IoU and pooled pixel counts.
 
     The default (loss, mean tile Dice) return remains compatible with callers.
     ``return_metrics=True`` includes IoU, precision, recall and FPR as well.
     Deadline collectives run on a shared batch schedule, every N completed steps
-    plus the first opportunity after the guaranteed batch. The soft deadline may
-    overrun by N steps (including compilation), validation and checkpoint saving.
+    plus the first opportunity after the guaranteed batch and CLR boundaries.
+    With CLR, expiry is latched and training finishes the current full cycle.
+    Pass the same deadline_state across epochs to preserve that stop target.
     """
     if deadline_check_steps < 1:
         raise ValueError("deadline_check_steps must be positive.")
     training = optimizer is not None
+    deadline_state = {} if deadline_state is None else deadline_state
+    optimizer_steps = amp_skipped_updates = 0
+    lr_start = optimizer.param_groups[0]["lr"] if training else 0.0
+    lr_last_used = lr_start
     model.train(training)
     use_amp = device.type == "cuda"
     if use_amp:
@@ -206,7 +228,10 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
         for batch_idx, (imgs, masks) in enumerate(bar, 1):
             if batch_idx > n_batches:
                 break
-            check_due = processed_batches % deadline_check_steps == 0 or (ensure_batch and batch_idx == 2)
+            cycle_boundary = (lr_scheduler is not None and lr_scheduler.last_epoch > 0
+                              and lr_scheduler.last_epoch % int(lr_scheduler.total_size) == 0)
+            check_due = (processed_batches % deadline_check_steps == 0 or bool(deadline_state)
+                         or cycle_boundary or (ensure_batch and batch_idx == 2))
             if training and deadline is not None and check_due and not (ensure_batch and batch_idx == 1):
                 # Any worker can expire the shared soft budget. Every rank takes
                 # the same branch before entering DDP forward/backward collectives.
@@ -221,7 +246,7 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
                         stop_flag.fill_(int(stop))
                         dist.all_reduce(stop_flag, op=dist.ReduceOp.MAX)
                         stop = bool(stop_flag.item())
-                if stop:
+                if deadline_stop_ready(lr_scheduler, deadline_state, stop):
                     budget_expired = True
                     break
             if training:
@@ -244,8 +269,17 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
             with record("pipeline/backward_step"):
                 if training:
                     scaler.scale(loss).backward()
+                    used_lr = optimizer.param_groups[0]["lr"]
+                    old_scale = scaler.get_scale() if lr_scheduler is not None else None
                     scaler.step(optimizer)
                     scaler.update()
+                    if lr_scheduler is None or scaler.get_scale() >= old_scale:
+                        optimizer_steps += 1
+                        lr_last_used = used_lr
+                        if lr_scheduler is not None:
+                            lr_scheduler.step()
+                    else:
+                        amp_skipped_updates += 1
             with record("pipeline/metrics"), torch.no_grad():
                 tp, fp, fn, tn = tile_confusion_counts(logits, masks)
                 union = tp + fp + fn
@@ -288,6 +322,10 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
                    loss=total_loss / seen, dice=total_dice / seen, iou=total_iou / seen, tiles=int(seen),
                    completed_epoch=processed_batches == len(loader), time_budget_reached=budget_expired,
                    peak_allocated_gib=peak_allocated, peak_reserved_gib=peak_reserved)
+    # Keep identical metric keys in train/validation for DDP metric broadcast.
+    metrics.update(optimizer_steps=optimizer_steps, amp_skipped_updates=amp_skipped_updates,
+                   lr_start=lr_start, lr_last_used=lr_last_used,
+                   lr_next=optimizer.param_groups[0]["lr"] if training else 0.0)
     return metrics if return_metrics else (metrics["loss"], metrics["dice"])
 
 
@@ -298,10 +336,11 @@ def parse_args(argv=None):
     p.add_argument("--split-path", type=Path, help="optional saved file split; defaults to the repository split")
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--max-training-minutes", type=float, default=None,
-                   help="soft runtime budget excluding cache preparation; finish batch, validate and save before stopping")
+                   help="soft runtime budget excluding cache preparation; finish the current CLR cycle, validate and save; "
+                        "constant LR stops after a batch; --epochs remains a hard cap")
     p.add_argument("--deadline-check-steps", type=int, default=16,
                    help="check the shared budget every N steps, also immediately after the guaranteed first batch; "
-                        "may overrun by N steps plus validation/saving; use 1 for the original cadence")
+                        "CLR finishes the current cycle after expiry; constant LR may overrun by N steps plus validation/saving")
     p.add_argument("--profile-steps", type=int, default=0,
                    help="diagnose the first N training steps per rank with CPU/CUDA traces and layout-copy summaries; "
                         "0 disables profiling; profiling adds overhead")
@@ -317,7 +356,14 @@ def parse_args(argv=None):
                    help="UNet3Plus projects before upsampling by default; resize_first restores the original decoder")
     p.add_argument("--batch-norm-backend", choices=("native", "cudnn"), default="native",
                    help="native CUDA BatchNorm by default; cudnn restores ordinary PyTorch dispatch")
-    p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--loss", choices=("bce_soft_iou", "bce_dice"), default="bce_soft_iou",
+                   help="0.2 BCE + 0.8 per-tile Soft IoU (smooth=0.5), or the model's baseline BCE/Dice")
+    p.add_argument("--lr", type=float, default=1e-4, help="learning rate for the constant schedule")
+    p.add_argument("--lr-schedule", choices=("cyclic", "constant"), default="cyclic")
+    p.add_argument("--clr-min-lr", type=float, default=1e-4)
+    p.add_argument("--clr-max-lr", type=float, default=5e-3)
+    p.add_argument("--clr-half-cycle-epochs", type=float, default=2.0,
+                   help="epochs per rising/falling half-cycle, measured in successful optimizer updates")
     p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False,
                    help="compile the model for training; compilation is reused across epochs")
     p.add_argument("--compile-loss", action=argparse.BooleanOptionalAction, default=True,
@@ -346,8 +392,29 @@ def parse_args(argv=None):
                    help="fraction of train/validation files to use, from 0 (skip) to 1 (all)")
     args = p.parse_args(argv)
     if args.out_dir is None:
-        args.out_dir = OUTPUT_ROOT / 'runs' / f'unet3plus4_cat4_levels5_ds_tiles256_{args.annotation_policy}_bn_{args.batch_norm_backend}_{args.fusion_order}'
+        args.out_dir = OUTPUT_ROOT / 'runs' / f'unet3plus4_cat4_levels5_ds_tiles256_{args.annotation_policy}_bn_{args.batch_norm_backend}_{args.fusion_order}_{args.loss}_{args.lr_schedule}'
     return args
+
+
+def make_lr_scheduler(optimizer, args, updates_per_epoch):
+    """Triangular cycles; step only after successful optimizer updates, never validation."""
+    if args.lr_schedule == "constant":
+        return None, {"mode": "constant", "lr": args.lr}
+    if not (math.isfinite(args.clr_min_lr) and math.isfinite(args.clr_max_lr)
+            and 0 < args.clr_min_lr < args.clr_max_lr):
+        raise ValueError("Require finite 0 < --clr-min-lr < --clr-max-lr.")
+    if not math.isfinite(args.clr_half_cycle_epochs) or args.clr_half_cycle_epochs <= 0:
+        raise ValueError("--clr-half-cycle-epochs must be positive and finite.")
+    if updates_per_epoch < 1:
+        raise ValueError("Cyclical LR requires nonempty training data.")
+    half_updates = max(1, round(args.clr_half_cycle_epochs * updates_per_epoch))
+    scheduler = torch.optim.lr_scheduler.CyclicLR(
+        optimizer, base_lr=args.clr_min_lr, max_lr=args.clr_max_lr,
+        step_size_up=half_updates, step_size_down=half_updates,
+        mode="triangular", cycle_momentum=False)
+    return scheduler, dict(mode="triangular", min_lr=args.clr_min_lr, max_lr=args.clr_max_lr,
+                          half_cycle_epochs=args.clr_half_cycle_epochs,
+                          half_cycle_updates=half_updates, cycle_momentum=False)
 
 
 def check_optimization_support(args, device):
@@ -490,7 +557,10 @@ def train_run(args, device, rank=0, world=1):
     raw_model = raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.Adam(raw_model.parameters(), lr=args.lr,
                                  **({"fused": True} if args.fused_adam else {}))
-    criterion = UNet3PlusLoss() if args.model == "unet3plus" else BCEDiceLoss()
+    criterion = (BCESoftIoULoss() if args.loss == "bce_soft_iou" else
+                 UNet3PlusLoss() if args.model == "unet3plus" else BCEDiceLoss())
+    updates_per_epoch = min(len(train_loader), args.max_batches) if args.max_batches else len(train_loader)
+    lr_scheduler, lr_schedule = make_lr_scheduler(optimizer, args, updates_per_epoch)
     compiled_loss = args.compile and args.compile_loss
     # Wrapping DDP before compilation lets Dynamo optimize its gradient buckets.
     # The optimizer keeps the original parameters throughout all epochs.
@@ -522,7 +592,12 @@ def train_run(args, device, rank=0, world=1):
 
     meta = {"annotation_policy": args.annotation_policy, "annotation_policy_metadata": policy_summary,
             "training_crops": CROP_POLICY,
-            "loss": "per_tile_bce_dice_smooth1_mean_heads" if args.model == "unet3plus" else "legacy_bce_dice",
+            "loss": ("bce_soft_iou" if args.loss == "bce_soft_iou" else
+                     "per_tile_bce_dice_smooth1_mean_heads" if args.model == "unet3plus" else "legacy_bce_dice"),
+            "loss_config": (dict(bce=0.2, soft_iou=0.8, iou_smooth=0.5,
+                                 overlap_aggregation="per_tile_then_equal_head_mean")
+                            if args.loss == "bce_soft_iou" else None),
+            "lr_schedule": lr_schedule,
             "split": split, "neg_ratio": args.neg_ratio, "cache_path": str(cache_path),
             "mask_rasterizer": RASTERIZER,
             "data_fraction": args.data_fraction, "seed": args.seed,
@@ -532,12 +607,14 @@ def train_run(args, device, rank=0, world=1):
             "fused_adam": args.fused_adam, "batch_size": args.batch_size, "lr": args.lr,
             "epochs": args.epochs, "ddp": distributed, "world_size": world,
             "max_training_minutes": args.max_training_minutes,
+            "time_budget_stop": "cycle_end" if lr_scheduler is not None else "batch",
             "ddp_backend": dist.get_backend() if distributed else None,
             "sampler_padding": sampler.total_size - len(dataset) if distributed else 0,
             "metric_aggregation": "mean_tile_dice_iou_and_pooled_pixel_confusion",
             "metric_threshold": 0.5}
     best_path, last_path = args.out_dir / "best_model.pth", args.out_dir / "last_model.pth"
     history, best_dice = [], -1.0
+    deadline_state = {}
     try:
         for epoch in range(1, args.epochs + 1):
             start = time.time()
@@ -550,7 +627,8 @@ def train_run(args, device, rank=0, world=1):
                                       deadline_check_steps=args.deadline_check_steps, model_with_loss=compiled_loss,
                                       profile_trace=(args.out_dir / f"profile_rank{rank}.json"
                                                      if epoch == 1 and args.profile_steps else None),
-                                      profile_steps=args.profile_steps)
+                                      profile_steps=args.profile_steps, lr_scheduler=lr_scheduler,
+                                      deadline_state=deadline_state)
             if train_metrics is None:
                 break
             val_metrics = None
@@ -574,6 +652,7 @@ def train_run(args, device, rank=0, world=1):
             if rank == 0:
                 pd.DataFrame(history).to_csv(args.out_dir / "training_history.csv", index=False)
                 checkpoint_meta = {**meta, "val_iou": val_metrics["iou"],
+                                   "lr_scheduler_state_dict": (lr_scheduler.state_dict() if lr_scheduler else None),
                                    "train_metrics": train_metrics, "val_metrics": val_metrics,
                                    "training_elapsed_minutes": (time.monotonic() - training_start) / 60}
                 save_checkpoint(last_path, model, epoch, args.base_ch, val_dice, checkpoint_meta)
@@ -585,6 +664,8 @@ def train_run(args, device, rank=0, world=1):
                       f"val_loss={val_metrics['loss']:.4f} val_Dice={val_dice:.4f} "
                       f"val_IoU={val_metrics['iou']:.4f} precision={val_metrics['precision']:.4f} "
                       f"recall={val_metrics['recall']:.4f} FPR={val_metrics['false_positive_rate']:.6f} "
+                      f"LR={train_metrics.get('lr_start', optimizer.param_groups[0]['lr']):.2e}->"
+                      f"{train_metrics.get('lr_next', optimizer.param_groups[0]['lr']):.2e} "
                       f"train_peak_VRAM={train_metrics.get('peak_allocated_gib', 0):.2f}GiB "
                       f"train_peak_reserved={train_metrics.get('peak_reserved_gib', 0):.2f}GiB "
                       f"best_Dice={best_dice:.4f}", flush=True)
@@ -592,11 +673,12 @@ def train_run(args, device, rank=0, world=1):
                 dist.barrier()
             # A rank-zero decision avoids one worker starting the next epoch
             # while another exits after a slow validation/checkpoint write.
-            stop = train_metrics["time_budget_reached"] or (deadline is not None and time.monotonic() >= deadline)
+            expired = deadline is not None and time.monotonic() >= deadline
             if distributed:
-                stop_flag = torch.tensor(int(stop), device=metric_device)
+                stop_flag = torch.tensor(int(expired), device=metric_device)
                 dist.broadcast(stop_flag, src=0)
-                stop = bool(stop_flag.item())
+                expired = bool(stop_flag.item())
+            stop = train_metrics["time_budget_reached"] or deadline_stop_ready(lr_scheduler, deadline_state, expired)
             if stop:
                 if rank == 0:
                     print("Training time budget reached; continuing with best_model.pth "

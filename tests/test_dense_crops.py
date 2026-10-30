@@ -3,7 +3,6 @@ import ast
 import copy
 import json
 import sqlite3
-import zlib
 from pathlib import Path
 
 import nbformat
@@ -95,8 +94,8 @@ def test_dense_cache_policy_order_scope_payloads_and_resume(tmp_path):
             if did=='v': assert {(y,x) for y,x,*_ in rows}=={(0,0),(0,256),(256,0),(256,256)}
             else: assert len(rows)>4
             for y,x,ib,mb in rows:
-                assert np.array_equal(np.frombuffer(zlib.decompress(ib),np.uint8).reshape(256,256),pixels[y:y+256,x:x+256])
-                assert np.array_equal(np.frombuffer(zlib.decompress(mb),np.uint8).reshape(256,256),target[y:y+256,x:x+256])
+                assert np.array_equal(np.frombuffer(ib,np.uint8).reshape(256,256),pixels[y:y+256,x:x+256])
+                assert np.array_equal(mu.decode(dict(size=[256,256],counts=mb)),target[y:y+256,x:x+256])
     repeat=cache.build_cache(prepared,images,path,dense_image_ids=ids)
     assert repeat['skipped_sources']==3 and repeat['built_samples']==0
     # Missing payload must rebuild the entire drawing even with variable counts.

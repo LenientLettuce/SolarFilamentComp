@@ -270,6 +270,28 @@ class UNet3PlusLoss(nn.Module):
         return torch.stack(losses).mean()
 
 
+class BCESoftIoULoss(nn.Module):
+    """0.2 BCE + 0.8 soft IoU, per tile then equally over supervision heads.
+
+    Smoothing of 0.5 matches the mixed-loss experiment. Float32 reductions
+    preserve stability under AMP, including empty targets.
+    """
+
+    def forward(self, outputs, targets):
+        heads = outputs if isinstance(outputs, (tuple, list)) else (outputs,)
+        targets = targets.float()
+        losses = []
+        for logits in heads:
+            logits = logits.float()
+            bce = F.binary_cross_entropy_with_logits(logits, targets, reduction="none").mean((1, 2, 3))
+            probabilities = logits.sigmoid()
+            intersection = (probabilities * targets).sum((1, 2, 3))
+            union = probabilities.sum((1, 2, 3)) + targets.sum((1, 2, 3)) - intersection
+            soft_iou = (intersection + 0.5) / (union + 0.5)
+            losses.append((0.2 * bce + 0.8 * (1 - soft_iou)).mean())
+        return torch.stack(losses).mean()
+
+
 class ModelWithLoss(nn.Module):
     """Capture forward and the unchanged loss in one compiled training region.
 
