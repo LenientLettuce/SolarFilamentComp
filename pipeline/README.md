@@ -249,7 +249,17 @@ PQ sweep. Tune output bridges with `--bridge-low-thresholds`,
 `--bridge-max-gaps`, `--bridge-seed-min-areas`, `--bridge-radii`, and
 `--bridge-path-box-margin`; `--no-bridge` excludes bridge candidates.
 
-`best_postprocess.json` schema 2 saves cleaner selection, the complete chosen
+Tuning and final instance scoring follow the organizers' supplied self-evaluation
+notebook: every pair with float32 IoU > 0.5 is a TP; predictions/GT with no
+qualifying partner are FP/FN. Counts and IoUs are pooled over nonempty annotator
+drawings, with no consensus or one-to-one assignment. Empty drawings are absent
+from its GT CSV and are omitted from instance scoring. Zero-denominator PQ is 0.
+Split/merge diagnostics count any positive overlap. Pixel metrics retain their
+existing conventions. This matches the supplied reference, not a confirmed
+hidden leaderboard implementation. The default 250-setting search and final
+RLE check both use this metric. Scores selected on validation are tuning estimates.
+
+`best_postprocess.json` schema 2 saves the metric version, cleaner selection, the complete chosen
 bridge configuration (including enabled/disabled), threshold, area cutoff,
 closing, raw component filter, mode/budget, stride, TTA, and inference batch
 size. `sweep.csv` records both input policy and every bridge candidate. The

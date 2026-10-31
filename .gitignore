@@ -31,3 +31,4 @@ dense_run/dense_best.pth
 /tests/loss_function_runs
 /tests/gap_reinference_runs
 /experiments
+/Best_Image

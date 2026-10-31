@@ -4,16 +4,19 @@ Panoptic Quality as on the Kaggle "Leaderboard Ranking" section:
 
     PQ = sum of IoU over matched pairs / (|TP| + 0.5 |FP| + 0.5 |FN|),  match = IoU > 0.5
 
-Above 0.5 a match is unique, so greedy matching by descending IoU is exact.
+Every pair above 0.5 counts as a TP, including multiple qualifying partners.
 Predictions for a file are scored against every annotator drawing of that file
-separately and TP/FP/FN/IoU are pooled over all drawings (as described for the
-organisers' self-evaluation notebook; verify against
-kaggle.com/code/azimahmadzadeh/self-evaluation-notebook).
+separately and TP/FP/FN/IoU are pooled over all nonempty drawings, matching the
+organisers' supplied CSV-based self-evaluation notebook. A prediction/GT is
+FP/FN only if it has no qualifying partner. Float32 overlaps and zero PQ for
+a zero denominator reproduce the notebook. Empty drawings are absent from
+its GT CSV and are omitted from instance evaluation here as well.
 
 Also reported for the rubric: matched IoU/Dice distributions, precision/recall,
 and one-to-many / many-to-one counts. A predicted and a ground-truth segment are
-"related" when their intersection covers at least half of the smaller one (our
-definition until the organisers' is checked).
+"related" when they have any positive overlap, as in the notebook diagnostics.
+SQ/RQ and instance precision/recall are supplementary pair-count summaries;
+with overlapping instances they need not have conventional one-to-one meaning.
 
     python -m pipeline.evaluate --checkpoint runs/unet32_tiles256/best_model.pth
 writes sweep.csv, best_postprocess.json and matched_ious.csv next to the checkpoint.
@@ -54,7 +57,7 @@ from pipeline.predict import (TILE_SIZE, predict_probability, probability_to_ins
                               binary_to_labels, inference_tile_coords, DEFAULT_INFERENCE_MODE, DEFAULT_SEED_BUDGET)
 
 IOU_THRESHOLD = 0.5
-RELATION_OVERLAP = 0.5
+METRIC = "organizer_notebook_all_pairs_iou_gt_0.5_float32_v1"
 
 
 def encode(mask: np.ndarray) -> dict:
@@ -74,34 +77,47 @@ def ground_truth(coco: dict, files) -> dict[str, list[list[dict]]]:
     }
 
 
+def overlap_scores(inter, area_p, area_g):
+    """Float32 IoU/Dice matrices, prediction rows and GT columns."""
+    inter = np.asarray(inter, dtype=np.float32)
+    total = np.asarray(area_p, dtype=np.float32)[:, None] + np.asarray(area_g, dtype=np.float32)[None, :]
+    union = total - inter
+    ious = np.divide(inter, union, out=np.zeros_like(inter), where=union != 0)
+    dices = np.divide(2 * inter, total, out=np.zeros_like(inter), where=union != 0)
+    return ious, dices
+
+
+def score_overlaps(ious, dices):
+    """Organizer all-pairs matching, with GT-major ordering as in its tensors."""
+    hit = ious > IOU_THRESHOLD
+    related = ious > 0
+    return dict(tp=int(hit.sum()), fp=int((hit.sum(axis=1) == 0).sum()),
+                fn=int((hit.sum(axis=0) == 0).sum()),
+                ious=ious.T[hit.T].astype(float).tolist(),
+                dices=dices.T[hit.T].astype(float).tolist(),
+                one_to_many=int((related.sum(axis=0) >= 2).sum()),
+                many_to_one=int((related.sum(axis=1) >= 2).sum()))
+
+
 def score_drawing(gt: list[dict], pred: list[dict]) -> dict:
-    out = {"tp": 0, "fp": len(pred), "fn": len(gt), "ious": [], "one_to_many": 0, "many_to_one": 0}
-    if not gt or not pred:
-        return out
+    """Score one nonempty annotator entry; empty GT entries are absent in CSV."""
+    if not gt:
+        return dict(tp=0, fp=0, fn=0, ious=[], dices=[], one_to_many=0, many_to_one=0)
+    if not pred:
+        return dict(tp=0, fp=0, fn=len(gt), ious=[], dices=[], one_to_many=0, many_to_one=0)
     ious = np.asarray(mask_utils.iou(pred, gt, [0] * len(gt)), dtype=np.float64).reshape(len(pred), len(gt))
-    used_p, used_g = set(), set()
-    for p, g in sorted(zip(*np.nonzero(ious > IOU_THRESHOLD)), key=lambda pg: -ious[pg]):
-        if p not in used_p and g not in used_g:
-            used_p.add(p)
-            used_g.add(g)
-            out["ious"].append(float(ious[p, g]))
-    out["tp"] = len(out["ious"])
-    out["fp"] -= out["tp"]
-    out["fn"] -= out["tp"]
-    # intersection recovered from IoU: |A n B| = IoU * (|A| + |B|) / (1 + IoU)
-    area_p = np.asarray(mask_utils.area(pred), dtype=np.float64)[:, None]
-    area_g = np.asarray(mask_utils.area(gt), dtype=np.float64)[None, :]
-    inter = ious * (area_p + area_g) / (1 + ious)
-    related = inter >= RELATION_OVERLAP * np.minimum(area_p, area_g)
-    out["one_to_many"] = int((related.sum(axis=0) >= 2).sum())
-    out["many_to_one"] = int((related.sum(axis=1) >= 2).sum())
-    return out
+    area_p = np.asarray(mask_utils.area(pred), dtype=np.float64)
+    area_g = np.asarray(mask_utils.area(gt), dtype=np.float64)
+    # Recover exact integer intersections before reproducing float32 tensor math.
+    inter = np.rint(ious * (area_p[:, None] + area_g[None, :]) / (1 + ious))
+    return score_overlaps(*overlap_scores(inter, area_p, area_g))
 
 
 def score(predictions: dict[str, list[dict]], gt: dict[str, list[list[dict]]]) -> dict:
-    """Pooled metrics over every drawing of every file in ``gt``."""
+    """Pooled organizer metrics over nonempty drawings of every file in ``gt``."""
     tp = fp = fn = one_to_many = many_to_one = 0
     ious: list[float] = []
+    dices: list[float] = []
     for name, drawings in gt.items():
         for drawing in drawings:
             result = score_drawing(drawing, predictions.get(name, []))
@@ -109,14 +125,15 @@ def score(predictions: dict[str, list[dict]], gt: dict[str, list[list[dict]]]) -
             one_to_many += result["one_to_many"]
             many_to_one += result["many_to_one"]
             ious += result["ious"]
+            dices += result["dices"]
     denominator = tp + 0.5 * fp + 0.5 * fn
     return {
-        "pq": sum(ious) / denominator if denominator else 1.0,
+        "pq": sum(ious) / denominator if denominator else 0.0,
         "sq": float(np.mean(ious)) if ious else 0.0,
-        "rq": tp / denominator if denominator else 1.0,
+        "rq": tp / denominator if denominator else 0.0,
         "precision": tp / (tp + fp) if tp + fp else 0.0,
         "recall": tp / (tp + fn) if tp + fn else 0.0,
-        "matched_dice_mean": float(np.mean([2 * i / (1 + i) for i in ious])) if ious else 0.0,
+        "matched_dice_mean": float(np.mean(dices)) if dices else 0.0,
         "tp": tp, "fp": fp, "fn": fn,
         "one_to_many": one_to_many, "many_to_one": many_to_one,
         "matched_ious": ious,
@@ -124,7 +141,7 @@ def score(predictions: dict[str, list[dict]], gt: dict[str, list[list[dict]]]) -
 
 
 def sweep(prob_maps, gt, thresholds, min_areas, close_pxs, bridges=None):
-    """Joint PQ sweep; bridge before filtering, with exact per-drawing matching.
+    """Joint organizer PQ sweep; bridge before filtering, all qualifying pairs.
 
     A missing bridges argument preserves historical callers. CLI evaluation
     supplies disabled and enabled bridge candidates, including the tested preset.
@@ -160,30 +177,27 @@ def sweep(prob_maps, gt, thresholds, min_areas, close_pxs, bridges=None):
         for i, binary, close in variants():
             labels, areas = binary_to_labels(binary, 1, close)
             for drawing in pixels:
+                if not drawing:
+                    continue  # No annotator-image entry exists in organizer GT CSV.
                 gt_areas = np.array([len(p) for p in drawing])
                 inter = np.stack([np.bincount(labels.ravel()[p], minlength=len(areas)+1)[1:]
-                                  for p in drawing], axis=1) if drawing else np.zeros((len(areas), 0))
-                ious = inter / np.maximum(areas[:, None]+gt_areas[None, :]-inter, 1)
-                pairs = sorted(zip(*np.nonzero(ious > IOU_THRESHOLD)), key=lambda pg: -ious[pg])
+                                  for p in drawing], axis=1)
+                ious, dices = overlap_scores(inter, areas, gt_areas)
                 for area in min_areas:
                     keep = areas >= max(1, area)
-                    used_p, used_g, matches = set(), set(), []
-                    for p, g in pairs:
-                        if keep[p] and p not in used_p and g not in used_g:
-                            used_p.add(p); used_g.add(g); matches.append(float(ious[p, g]))
-                    related = inter[keep] >= RELATION_OVERLAP*np.minimum(areas[keep, None], gt_areas[None, :])
-                    tp = len(matches)
-                    totals[(i, area)] += (tp, int(keep.sum())-tp, len(drawing)-tp,
-                                         sum(matches), sum(2*v/(1+v) for v in matches),
-                                         int((related.sum(axis=0)>=2).sum()), int((related.sum(axis=1)>=2).sum()))
+                    result = score_overlaps(ious[keep], dices[keep])
+                    totals[(i, area)] += (result['tp'], result['fp'], result['fn'],
+                                         sum(result['ious']), sum(result['dices']),
+                                         result['one_to_many'], result['many_to_one'])
     rows = []
     for (i, area), (tp, fp, fn, si, sd, one, many) in totals.items():
         threshold, close, bridge = configs[i]
         denom = tp+.5*fp+.5*fn
         rows.append(dict(threshold=threshold, close_px=close, min_area=area,
                          **{'bridge_'+k: v for k,v in bridge.items()},
-                         pq=si/denom if denom else 1., sq=si/tp if tp else 0.,
-                         rq=tp/denom if denom else 1., matched_dice_mean=sd/tp if tp else 0.,
+                         metric=METRIC,
+                         pq=si/denom if denom else 0., sq=si/tp if tp else 0.,
+                         rq=tp/denom if denom else 0., matched_dice_mean=sd/tp if tp else 0.,
                          precision=tp/(tp+fp) if tp+fp else 0., recall=tp/(tp+fn) if tp+fn else 0.,
                          tp=int(tp), fp=int(fp), fn=int(fn), one_to_many=int(one), many_to_one=int(many)))
     # Stable ties prefer no bridges, smaller closing, and less aggressive gap sizes.
@@ -284,11 +298,10 @@ def main(argv=None):
                        "component_selection": cleanup,
                        "bridge": bridge_settings(selected_bridge, float(best.threshold)),
                        "inference_schema_version": 2,
+                       "metric": METRIC,
                        "inference_mode": args.inference_mode, "seed_budget": args.seed_budget,
                        "batch_size": args.batch_size,
                        "data_fraction": args.data_fraction, "seed": args.seed}
-        (out_dir / "best_postprocess.json").write_text(json.dumps(postprocess, indent=2))
-
         preds = {name: [encode(m) for m in probability_to_instances(prob, postprocess["threshold"],
                                                                     postprocess["min_area"], postprocess["close_px"],
                                                                     bridge=postprocess['bridge'])]
@@ -296,6 +309,8 @@ def main(argv=None):
         final = score(preds, gt)
         assert np.isclose(final['pq'], best.pq, atol=1e-12, rtol=0)
         assert all(final[key] == int(best[key]) for key in ['tp', 'fp', 'fn'])
+        (out_dir / "best_postprocess.json").write_text(json.dumps(postprocess, indent=2))
+        final['metric'] = METRIC
         pd.DataFrame({"iou": final.pop("matched_ious")}).to_csv(out_dir / "matched_ious.csv", index=False)
         (out_dir / "instance_metrics.json").write_text(json.dumps(final, indent=2))
         from pipeline.report import validation_diagnostics
