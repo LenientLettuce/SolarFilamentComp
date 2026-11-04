@@ -99,6 +99,12 @@ def score_overlaps(ious, dices):
                 many_to_one=int((related.sum(axis=1) >= 2).sum()))
 
 
+def rle_areas(rles: list[dict]) -> np.ndarray:
+    # pycocotools' area() overflows a uint8 counter past 255 masks per call, so measure in chunks.
+    return np.concatenate([np.asarray(mask_utils.area(rles[i:i + 255]), dtype=np.float64)
+                           for i in range(0, len(rles), 255)])
+
+
 def score_drawing(gt: list[dict], pred: list[dict]) -> dict:
     """Score one nonempty annotator entry; empty GT entries are absent in CSV."""
     if not gt:
@@ -106,8 +112,8 @@ def score_drawing(gt: list[dict], pred: list[dict]) -> dict:
     if not pred:
         return dict(tp=0, fp=0, fn=len(gt), ious=[], dices=[], one_to_many=0, many_to_one=0)
     ious = np.asarray(mask_utils.iou(pred, gt, [0] * len(gt)), dtype=np.float64).reshape(len(pred), len(gt))
-    area_p = np.asarray(mask_utils.area(pred), dtype=np.float64)
-    area_g = np.asarray(mask_utils.area(gt), dtype=np.float64)
+    area_p = rle_areas(pred)
+    area_g = rle_areas(gt)
     # Recover exact integer intersections before reproducing float32 tensor math.
     inter = np.rint(ious * (area_p[:, None] + area_g[None, :]) / (1 + ious))
     return score_overlaps(*overlap_scores(inter, area_p, area_g))
