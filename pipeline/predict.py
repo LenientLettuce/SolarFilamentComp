@@ -31,7 +31,8 @@ from pipeline.components import (DEFAULT_COMPONENT_FILTER, select_component_mask
                                  centered_seed_coords, select_inference_mask, filter_small_components, restrict_groups)
 from pipeline.bridge_postprocessing import bridged_binary, filtered_labels
 from pipeline.inference_settings import (DEFAULT_COMPONENT_SELECTION, DEFAULT_BRIDGE,
-                                         LEGACY_COMPONENT_SELECTION, component_selection_settings, bridge_settings)
+                                         LEGACY_COMPONENT_SELECTION, adaptive_settings, bridge_settings,
+                                         component_selection_settings, small_mask_settings)
 from pipeline.data import OUTPUT_ROOT, TEST_IMAGES, TILE_SIZE, data_fraction, fraction_subset, list_images, load_gray
 from pipeline.models import load_checkpoint
 from pipeline.submission import mask_to_counts, validate_submission, write_submission
@@ -98,26 +99,51 @@ def inference_tile_coords(image, candidate_mask=None, component_filter=None, til
 def predict_probability(model, image: np.ndarray, device="cpu", tile=TILE_SIZE, stride=TILE_SIZE,
                         batch_size=4, tta=True, candidate_mask=None, component_filter=None,
                         inference_mode=DEFAULT_INFERENCE_MODE, seed_budget=DEFAULT_SEED_BUDGET,
-                        component_selection=None) -> np.ndarray:
+                        component_selection=None, adaptive=None, *, return_coords=False):
     """Selected-tile probabilities stitched to the original shape (float32).
 
     ``tta=True`` averages exactly three aligned sigmoid predictions per tile.
     ``candidate_mask`` can supply a precomputed selection (also useful in tests).
     Zero is returned at every pixel not covered by a selected tile.
+    Adaptive crops can extend the initial selection across straight tile cutoffs.
     """
     if image.ndim != 2 or batch_size <= 0:
         raise ValueError("image must be 2-D and batch_size must be positive")
+    config = adaptive_settings(adaptive)
     coords = inference_tile_coords(image, candidate_mask, component_filter, tile, stride,
                                   inference_mode, seed_budget, component_selection)
     device = torch.device(device)
     height, width = image.shape
     total = np.zeros((height, width), dtype=np.float32)
     if not coords:
-        return total
+        return (total, coords) if return_coords else total
     model.eval()
     pixels = torch.tensor(image, dtype=torch.float32).div_(255.0)  # same scaling as CachedFilamentTileDataset
-    window = blend_window(tile, max(1, tile//2) if inference_mode == "seeded" else stride)
+    window = blend_window(tile, max(1, tile//2) if config or inference_mode == "seeded" else stride)
     weight = np.zeros((height, width), dtype=np.float32)
+    _accumulate_tiles(model, pixels, coords, device, window, total, weight, batch_size, tta)
+    prob = np.divide(total, weight, out=np.zeros_like(total), where=weight > 0)
+    if config is not None:
+        total = prob * weight
+        frontier = coords
+        seen = set(coords)
+        for _ in range(config['max_hops']):
+            labels, _ = probability_to_labels(prob, config['trigger_threshold'], config['trigger_min_area'],
+                                              bridge=config['trigger_bridge'])
+            frontier = _shifted_coords(labels > 0, frontier, seen, tile, config['shift'], config['min_edge_run'])
+            if not frontier:
+                break
+            _accumulate_tiles(model, pixels, frontier, device, window, total, weight, batch_size, tta)
+            for y, x in frontier:
+                crop = np.s_[y:y+tile, x:x+tile]
+                np.divide(total[crop], weight[crop], out=prob[crop])
+            seen.update(frontier)
+            coords.extend(frontier)
+    return (prob, coords) if return_coords else prob
+
+
+def _accumulate_tiles(model, pixels, coords, device, window, total, weight, batch_size, tta):
+    tile = window.shape[0]
     for i in range(0, len(coords), batch_size):
         chunk = coords[i:i + batch_size]
         batch = torch.stack([pixels[y:y + tile, x:x + tile] for y, x in chunk]).unsqueeze(1).to(device)
@@ -130,12 +156,55 @@ def predict_probability(model, image: np.ndarray, device="cpu", tile=TILE_SIZE, 
         for (y, x), prob in zip(chunk, probs[:, 0].float().cpu().numpy()):
             total[y:y + tile, x:x + tile] += prob * window
             weight[y:y + tile, x:x + tile] += window
-    return np.divide(total, weight, out=np.zeros_like(total), where=weight > 0)
 
 
-def probability_to_labels(prob: np.ndarray, threshold=0.5, min_area=0, close_px=0, bridge=None):
+def _longest_run(edge):
+    changes = np.diff(np.r_[False, edge, False].astype(np.int8))
+    return (np.flatnonzero(changes == -1) - np.flatnonzero(changes == 1)).max(initial=0)
+
+
+def _shifted_coords(foreground, coords, seen, tile, shift, min_run):
+    """Request crops across straight cutoffs on interior edges of processed tiles."""
+    height, width = foreground.shape
+    wanted = set()
+    for y, x in coords:
+        ys, xs = [y], [x]
+        bottom, right = y + tile, x + tile
+        if y > 0 and _longest_run(foreground[y, x:right] & ~foreground[y-1, x:right]) >= min_run:
+            ys.append(max(0, y-shift))
+        if bottom < height and _longest_run(foreground[bottom-1, x:right] & ~foreground[bottom, x:right]) >= min_run:
+            ys.append(min(height-tile, y+shift))
+        if x > 0 and _longest_run(foreground[y:bottom, x] & ~foreground[y:bottom, x-1]) >= min_run:
+            xs.append(max(0, x-shift))
+        if right < width and _longest_run(foreground[y:bottom, right-1] & ~foreground[y:bottom, right]) >= min_run:
+            xs.append(min(width-tile, x+shift))
+        wanted.update((ny, nx) for ny in ys for nx in xs)
+    return sorted(wanted - seen)
+
+
+def component_means(prob, labels, areas):
+    foreground = labels > 0
+    return np.bincount(labels[foreground], weights=prob[foreground], minlength=len(areas)+1)[1:] / areas
+
+
+def keep_components(areas, min_area, small_mask=None, means=None):
+    keep = areas >= max(1, min_area)
+    if small_mask is not None:
+        keep |= (areas >= small_mask['min_area']) & (means >= small_mask['mean_confidence'])
+    return keep
+
+
+def probability_to_labels(prob: np.ndarray, threshold=0.5, min_area=0, close_px=0, bridge=None, small_mask=None):
     """Threshold -> supported bridges -> optional closing -> area filter."""
-    return binary_to_labels(bridged_binary(prob, threshold, bridge), min_area, close_px)
+    small_mask = small_mask_settings(small_mask)
+    binary = bridged_binary(prob, threshold, bridge)
+    if small_mask is None or small_mask['min_area'] >= min_area:
+        return binary_to_labels(binary, min_area, close_px)
+    labels, areas = binary_to_labels(binary, small_mask['min_area'], close_px)
+    keep = keep_components(areas, min_area, small_mask, component_means(prob, labels, areas))
+    mapping = np.zeros(len(areas)+1, dtype=np.int32)
+    mapping[np.flatnonzero(keep)+1] = np.arange(1, keep.sum()+1)
+    return mapping[labels], areas[keep]
 
 
 def binary_to_labels(binary, min_area=0, close_px=0):
@@ -147,21 +216,22 @@ def binary_to_labels(binary, min_area=0, close_px=0):
     return filtered_labels(binary, max(min_area, 1))
 
 
-def probability_to_instances(prob: np.ndarray, threshold=0.5, min_area=0, close_px=0, bridge=None) -> list[np.ndarray]:
+def probability_to_instances(prob: np.ndarray, threshold=0.5, min_area=0, close_px=0, bridge=None,
+                             small_mask=None) -> list[np.ndarray]:
     """Instances with optional bridging; omitted bridge retains historical API behavior."""
-    labels, areas = probability_to_labels(prob, threshold, min_area, close_px, bridge)
+    labels, areas = probability_to_labels(prob, threshold, min_area, close_px, bridge, small_mask)
     return [labels == i for i in range(1, len(areas)+1)]
 
 
 def predict_counts(model, paths, device, postprocess=DEFAULT_POSTPROCESS, stride=TILE_SIZE, tta=True,
                    component_filter=None, inference_mode=DEFAULT_INFERENCE_MODE,
-                   seed_budget=DEFAULT_SEED_BUDGET, component_selection=None, batch_size=4):
+                   seed_budget=DEFAULT_SEED_BUDGET, component_selection=None, batch_size=4, adaptive=None):
     """``{image_stem: [RLE counts, ...]}`` for every image path."""
     result = {}
     for path in tqdm(paths, desc="predict"):
         prob = predict_probability(model, load_gray(path), device, stride=stride, tta=tta, batch_size=batch_size,
                                    component_filter=component_filter, inference_mode=inference_mode,
-                                   seed_budget=seed_budget, component_selection=component_selection)
+                                   seed_budget=seed_budget, component_selection=component_selection, adaptive=adaptive)
         result[Path(path).stem] = [mask_to_counts(m) for m in probability_to_instances(prob, **postprocess)]
     return result
 
@@ -173,6 +243,8 @@ def main(argv=None):
     p.add_argument("--out", type=Path, default=OUTPUT_ROOT / "submission.csv")
     p.add_argument("--data-fraction", type=data_fraction, default=1.0)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--proposal-preset", metavar="locked|PATH",
+                   help="use the locked round-five detector and scorers, or load trained proposal weights")
     p.add_argument("--postprocess", type=Path,
                    help="JSON from pipeline.evaluate (threshold, min_area, close_px)")
     p.add_argument("--stride", type=int, help="defaults to saved validation stride, otherwise 256")
@@ -194,6 +266,23 @@ def main(argv=None):
         return
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    if args.proposal_preset:
+        overrides = ("postprocess", "stride", "batch_size", "tta", "inference_mode", "seed_budget",
+                     "clean_components", "selection_min_area", "selection_neighbor_gap", "bridge")
+        if any(getattr(args, name) is not None for name in overrides):
+            p.error("--proposal-preset uses its own inference settings")
+        from pipeline.proposals import load_proposal_preset, predict_proposal_counts
+
+        paths = fraction_subset(list_images(args.images), args.data_fraction, args.seed)
+        if not paths:
+            p.error(f"no images in {args.images}")
+        state = load_proposal_preset(device, args.checkpoint, args.proposal_preset)
+        model, _ = load_checkpoint(args.checkpoint, device)
+        predictions = predict_proposal_counts(model, paths, device, state)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        rows = write_submission(predictions, args.out)
+        print(f"wrote {rows} rows to {args.out}; {validate_submission(args.out, [p.stem for p in paths])}")
+        return
     model, _ = load_checkpoint(args.checkpoint, device)
     postprocess = dict(DEFAULT_POSTPROCESS)
     settings = {}
@@ -204,6 +293,8 @@ def main(argv=None):
                             if k in DEFAULT_POSTPROCESS})
         # Old settings were tuned without either feature. Never silently upgrade them.
         postprocess['bridge'] = settings.get('bridge', {'enabled': False})
+        if settings.get('small_mask') is not None:
+            postprocess['small_mask'] = small_mask_settings(settings['small_mask'])
         if settings.get("tile_size", TILE_SIZE) != TILE_SIZE:
             raise ValueError("Re-run validation for the current 256-pixel pipeline")
     stride = args.stride if args.stride is not None else settings.get("stride", TILE_SIZE)
@@ -227,7 +318,8 @@ def main(argv=None):
     predictions = predict_counts(model, paths, device, postprocess, stride, tta, component_filter,
                                  inference_mode=inference_mode, seed_budget=seed_budget,
                                  component_selection=cleanup,
-                                 batch_size=args.batch_size if args.batch_size is not None else settings.get('batch_size', 4))
+                                 batch_size=args.batch_size if args.batch_size is not None else settings.get('batch_size', 4),
+                                 adaptive=adaptive_settings(settings.get('adaptive')))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     rows = write_submission(predictions, args.out)
     summary = validate_submission(args.out, [path.stem for path in paths])

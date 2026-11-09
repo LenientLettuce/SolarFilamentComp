@@ -12,7 +12,6 @@ def metrics_from_counts(tp, fp, fn, tn):
     """
     tp, fp, fn, tn = (int(x) for x in (tp, fp, fn, tn))
     return dict(
-        dice=2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 1.0,
         iou=tp / (tp + fp + fn) if tp + fp + fn else 1.0,
         precision=tp / (tp + fp) if tp + fp else 0.0,
         recall=tp / (tp + fn) if tp + fn else 0.0,

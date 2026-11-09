@@ -82,7 +82,7 @@ class OrganizerMetricTests(unittest.TestCase):
                 self.assertAlmostEqual(row[key],value,places=12,msg=key)
 
     def test_evaluate_saves_organizer_winner_and_submission_reuses_it(self):
-        prob=np.zeros((32,32),np.float32); prob[4:14,4:14]=.9
+        prob=np.zeros((32,32),np.float32); prob[4:14,4:14]=.99
         gt={'x.jpeg':[[encode(prob>.5),encode(prob>.5)]]}
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -92,11 +92,11 @@ class OrganizerMetricTests(unittest.TestCase):
                  patch.object(evaluate,'ground_truth',return_value=gt), \
                  patch.object(evaluate,'load_gray',return_value=np.zeros_like(prob,dtype=np.uint8)), \
                  patch.object(evaluate,'select_inference_mask',return_value=prob>.5), \
-                 patch.object(evaluate,'inference_tile_coords',return_value=[]), \
-                 patch.object(evaluate,'predict_probability',return_value=prob), \
+                 patch.object(evaluate,'predict_probability',side_effect=lambda *args, **kw:
+                              (prob if kw['adaptive'] else np.zeros_like(prob), [])), \
                  patch('pipeline.report.validation_diagnostics'):
                 evaluate.main(['--checkpoint','dummy','--out-dir',str(root),
-                               '--thresholds','.8','--min-areas','1','--no-bridge'])
+                               '--thresholds','.8','--min-areas','120','--no-bridge'])
             settings=json.loads((root/'best_postprocess.json').read_text())
             final=json.loads((root/'instance_metrics.json').read_text())
             self.assertEqual(settings['metric'],METRIC)
@@ -108,7 +108,9 @@ class OrganizerMetricTests(unittest.TestCase):
                 predict.main(['--checkpoint','dummy','--postprocess',str(root/'best_postprocess.json'),
                               '--out',str(root/'submission.csv')])
             self.assertEqual(call.call_args.args[3]['threshold'],.8)
-            self.assertEqual(call.call_args.args[3]['min_area'],1)
+            self.assertEqual(call.call_args.args[3]['min_area'],120)
+            self.assertEqual(call.call_args.args[3]['small_mask'], {'min_area':100, 'mean_confidence':.95})
+            self.assertEqual(call.call_args.kwargs['adaptive']['shift'], 64)
 
 
 if __name__=='__main__': unittest.main()

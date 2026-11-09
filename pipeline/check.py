@@ -173,7 +173,8 @@ def check_small_training():
         assert checkpoint["fusion_order"] == "project_first"
         restored, _ = load_checkpoint(best)
         assert restored.fusion_order == "project_first"
-        assert np.isfinite(checkpoint["val_dice"])
+        assert np.isfinite(checkpoint["val_iou"]) and "val_dice" not in checkpoint
+        assert checkpoint['checkpoint_selection_metric'] == train.CHECKPOINT_SELECTION_METRIC
         assert len(opened) == 2 and all(dataset._connection is None for dataset in opened)
         cache = Path(checkpoint['cache_path'])
         assert cache != default_cache_path(root / "cache", annotations, tile_size=512)
@@ -297,9 +298,9 @@ def check_ddp_training():
         ids = train.tile_sample_ids(checkpoint["cache_path"], ["5", "6", "7"], 0, np.random.default_rng(42))
         dataset = CachedFilamentTileDataset(checkpoint["cache_path"], ids)
         try:
-            _, dice = train.run_epoch(restored, torch.utils.data.DataLoader(dataset, batch_size=4),
+            _, iou = train.run_epoch(restored, torch.utils.data.DataLoader(dataset, batch_size=4),
                                        UNet3PlusLoss(), torch.device("cpu"))
-            assert abs(dice - checkpoint["val_dice"]) < 1e-6
+            assert abs(iou - checkpoint["val_iou"]) < 1e-6
         finally:
             dataset.close()
 
@@ -400,7 +401,7 @@ def check_fraction_training_cache():
              patch("torch.cuda.device_count", return_value=0), \
              patch.multiple(train, ANNOTATION_PATH=annotations, TRAIN_IMAGES=images,
                             load_coco=lambda: coco, load_or_make_split=lambda _: split), \
-             patch.object(train, "run_epoch", return_value=dict(loss=0.1, dice=0.2, iou=1/9,
+             patch.object(train, "run_epoch", return_value=dict(loss=0.1, iou=1/9,
                                                               precision=0.3, recall=0.4, false_positive_rate=0.1,
                                                               time_budget_reached=False)):
             best = train.main(["--out-dir", str(root / "run"), "--cache-dir", str(root / "cache"),
@@ -426,7 +427,7 @@ def check_saved_inference_settings():
              patch.multiple(evaluate, load_checkpoint=lambda *_: (Echo(), {}), load_coco=lambda: {},
                             load_or_make_split=lambda _: {"val": validation_files},
                             ground_truth=lambda *_: gt, load_gray=lambda _: np.zeros_like(prob, np.uint8)), \
-             patch.object(evaluate, "predict_probability", return_value=prob) as validation_predict, \
+             patch.object(evaluate, "predict_probability", return_value=(prob, [])) as validation_predict, \
              patch("pipeline.report.load_gray", return_value=np.zeros_like(prob, np.uint8)):
             evaluate.main(["--checkpoint", str(root / "dummy.pth"), "--thresholds", "0.5",
                            "--min-areas", "8", "--close-px", "0", "--stride", "128",
@@ -439,7 +440,8 @@ def check_saved_inference_settings():
         assert settings["inference_mode"] == "seeded" and settings["seed_budget"] == 32
         assert settings["component_filter"]["max_span"] == 300
         assert settings['component_selection'] == dict(enabled=True, min_area=100, neighbor_gap=12)
-        assert 'enabled' in settings['bridge'] and settings['inference_schema_version'] == 2
+        assert 'enabled' in settings['bridge'] and settings['inference_schema_version'] == 3
+        assert settings['adaptive'] is None and settings['small_mask'] is None
         assert validation_predict.call_args.kwargs["stride"] == 128
         assert validation_predict.call_args.kwargs["tta"] is True
         assert not validation_predict.call_args.kwargs["candidate_mask"].any()

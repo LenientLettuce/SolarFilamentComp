@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+import torch
 
 from pipeline import predict
 from pipeline.components import centered_seed_coords
@@ -36,13 +37,47 @@ class PipelineInferenceTests(unittest.TestCase):
                    {**DEFAULT_BRIDGE, 'seed_min_area': 200},
                    {**DEFAULT_BRIDGE, 'low_threshold': .5},
                    {**DEFAULT_BRIDGE, 'bridge_radius': 0, 'path_box_margin': 2}]
-        table = sweep({'image': prob}, gt, [.65, .8], [0, 100, 220], [0, 1], bridges)
+        table = sweep({'image': prob}, gt, [.65, .8], [0, 100, 220], [0, 1], bridges,
+                      [dict(min_area=50, mean_confidence=.85)])
+        self.assertTrue(table['small_mask_enabled'].any())
+        self.assertNotIn('matched_dice_mean', table)
         for row in table.to_dict('records'):
             bridge = {k: row['bridge_'+k] for k in DEFAULT_BRIDGE}
-            masks = predict.probability_to_instances(prob, row['threshold'], row['min_area'], row['close_px'], bridge)
+            rescue = (dict(min_area=row['small_min_area'], mean_confidence=row['small_mean_confidence'])
+                      if row['small_mask_enabled'] else None)
+            masks = predict.probability_to_instances(prob, row['threshold'], row['min_area'], row['close_px'], bridge, rescue)
             reference = score({'image': [encode(m) for m in masks]}, gt)
-            for key in ['pq', 'sq', 'rq', 'tp', 'fp', 'fn', 'one_to_many', 'many_to_one', 'matched_dice_mean']:
+            for key in ['pq', 'sq', 'rq', 'tp', 'fp', 'fn', 'one_to_many', 'many_to_one']:
                 self.assertAlmostEqual(row[key], reference[key], places=12)
+
+    def test_adaptive_crops_continue_across_tile_edge(self):
+        class Echo(torch.nn.Module):
+            def forward(self, batch):
+                return 20 * (batch - .5)
+
+        image = np.zeros((32, 64), np.uint8)
+        image[5:9, 9:27] = 255
+        candidate = np.zeros_like(image, dtype=bool)
+        candidate[6, 10] = True
+        options = dict(tile=16, stride=16, tta=False, candidate_mask=candidate, inference_mode='grid', return_coords=True)
+        base, coords = predict.predict_probability(Echo(), image, **options)
+        config = dict(shift=4, min_edge_run=3, trigger_min_area=4, trigger_bridge={'enabled': False})
+        refined, shifted = predict.predict_probability(Echo(), image, **options, adaptive=config)
+        self.assertEqual(coords, [(0, 0)])
+        self.assertEqual(shifted, [(0, 0), (0, 4), (0, 8)])
+        self.assertTrue((refined[5:9, 16:24] > .99).all())
+        self.assertFalse(base[:, 16:].any())
+        self.assertFalse(refined[:, 24:].any())
+
+    def test_rescue_requires_both_area_and_confidence(self):
+        prob = np.zeros((32, 32), np.float32)
+        prob[:4, :4] = .99
+        prob[6:10, :4] = .9
+        prob[12:14, :2] = .99
+        prob[18:24, :5] = .8
+        _, areas = predict.probability_to_labels(prob, .7, 25,
+                                                small_mask=dict(min_area=10, mean_confidence=.98))
+        np.testing.assert_array_equal(areas, [16, 30])
 
     def test_crop_planner_matches_selected_experiment(self):
         image = np.zeros((512, 512), 'uint8')
@@ -68,7 +103,8 @@ class PipelineInferenceTests(unittest.TestCase):
                 root = Path(temp)
                 settings = dict(threshold=.65, min_area=475, close_px=0)
                 if modern:
-                    settings.update(component_selection=DEFAULT_COMPONENT_SELECTION, bridge=DEFAULT_BRIDGE, batch_size=3)
+                    settings.update(component_selection=DEFAULT_COMPONENT_SELECTION, bridge=DEFAULT_BRIDGE, batch_size=3,
+                                    adaptive={'shift': 64}, small_mask={'min_area': 200, 'mean_confidence': .98})
                 path = root/'settings.json'
                 path.write_text(json.dumps(settings))
                 with patch.object(predict, 'load_checkpoint', return_value=(None, {})), \
@@ -78,6 +114,8 @@ class PipelineInferenceTests(unittest.TestCase):
                 self.assertEqual(call.call_args.kwargs['component_selection']['enabled'], modern)
                 self.assertEqual(call.call_args.args[3]['bridge']['enabled'], modern)
                 self.assertEqual(call.call_args.kwargs['batch_size'], 3 if modern else 4)
+                self.assertEqual(bool(call.call_args.kwargs['adaptive']), modern)
+                self.assertEqual(call.call_args.args[3].get('small_mask'), settings.get('small_mask'))
 
     def test_invalid_bridge_parameters_fail_before_mask_creation(self):
         for config in [dict(low_threshold=.7), dict(max_gap=1.5), dict(bridge_radius=-1)]:

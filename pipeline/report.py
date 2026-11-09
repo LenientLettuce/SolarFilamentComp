@@ -13,7 +13,7 @@ from pycocotools import mask as mask_utils
 from pipeline.data import TILE_SIZE, load_gray
 from pipeline.metrics import metrics_from_counts, pixel_metrics
 
-METRICS = ("dice", "iou", "precision", "recall", "false_positive_rate")
+METRICS = ("iou", "precision", "recall", "false_positive_rate")
 COLORS = np.array([[0.15, 0.9, 0.25], [1.0, 0.15, 0.1], [0.0, 0.8, 1.0]])
 
 
@@ -25,21 +25,21 @@ def union_rles(rles, shape):
 
 
 def ranked_examples(table, count=3):
-    """Disjoint groups, where possible; 'average' is closest to median Dice.
+    """Disjoint groups, where possible; 'average' is closest to median IoU.
 
     Stable filename ordering resolves tied scores. No image is repeated between
     groups, and small validation sets can leave a group empty.
     """
-    ordered = table.sort_values(["dice", "file_name"], ascending=[False, True])
+    ordered = table.sort_values(["iou", "file_name"], ascending=[False, True])
     n = len(ordered)
     if not n:
         return {"best": [], "average": [], "worst": []}
     count = max(1, min(int(count), max(1, n // 3)))
     best = ordered.head(count).file_name.tolist()
     remaining = ordered[~ordered.file_name.isin(best)]
-    worst = remaining.tail(count).sort_values(["dice", "file_name"]).file_name.tolist()
+    worst = remaining.tail(count).sort_values(["iou", "file_name"]).file_name.tolist()
     remaining = remaining[~remaining.file_name.isin(worst)].copy()
-    remaining["distance"] = (remaining.dice - ordered.dice.median()).abs()
+    remaining["distance"] = (remaining.iou - ordered.iou.median()).abs()
     average = remaining.sort_values(["distance", "file_name"]).head(count).file_name.tolist()
     return dict(best=best, average=average, worst=worst)
 
@@ -113,11 +113,9 @@ def validation_diagnostics(prob_maps, gt, predictions, post, out_dir, image_dir,
 
 def _summary_figure(table, pooled, out_dir):
     fig, axes = plt.subplots(1, 3, figsize=(18, 5))
-    for key in ("dice", "iou"):
-        axes[0].hist(table[key], bins=np.linspace(0, 1, 21), alpha=0.6, label=key)
-    axes[0].set(xlabel="Per-image score (all drawings)", ylabel="Images", title="Full-frame overlap distribution")
-    axes[0].legend()
-    for key in ("dice", "iou", "precision", "recall"):
+    axes[0].hist(table['iou'], bins=np.linspace(0, 1, 21), alpha=0.6)
+    axes[0].set(xlabel="Per-image IoU (all drawings)", ylabel="Images", title="Full-frame overlap distribution")
+    for key in ("iou", "precision", "recall"):
         axes[1].plot(np.sort(table[key].to_numpy()), label=key)
     axes[1].set(xlabel="Images ordered separately by each metric", ylabel="Score", ylim=(0, 1.02), title="Performance across images")
     axes[1].legend()
@@ -157,7 +155,7 @@ def _gallery(group, names, table, prob_maps, gt, predictions, out_dir, image_dir
         for ax, title in zip(axs, ("Input / selected tiles", "Probability (0–1)", "Ground truth: drawing 0", "Final prediction", "TP green / FP red / FN cyan")):
             ax.set_title(title)
             ax.axis("off")
-        axs[0].set_title(f"{name}\nDice={metrics.dice:.3f}, IoU={metrics.iou:.3f}\n"
+        axs[0].set_title(f"{name}\nIoU={metrics.iou:.3f}\n"
                          f"P={metrics.precision:.3f}, R={metrics.recall:.3f}, FPR={metrics.false_positive_rate:.6f}", fontsize=9)
         if zoom:
             # Inspect a 512px region around the 256px cell with the most error
@@ -179,7 +177,7 @@ def _gallery(group, names, table, prob_maps, gt, predictions, out_dir, image_dir
             for ax in axs:
                 ax.set_xlim(x - 0.5, x + width - 0.5)
                 ax.set_ylim(y + height - 0.5, y - 0.5)
-    label = "Typical (closest to median Dice)" if group == "average" else group.capitalize()
+    label = "Typical (closest to median IoU)" if group == "average" else group.capitalize()
     suffix = "details" if zoom else "predictions"
     detail = " (detail around errors)" if zoom else ""
     fig.suptitle(f"{label} validation predictions{detail} — ranked using all annotators; panels show drawing 0", fontsize=14)
@@ -200,7 +198,8 @@ def training_curves(history_path, out_dir):
         ax.grid(alpha=0.25)
         if ax.lines:
             ax.legend()
-    fig.suptitle("Tile metrics: mean Dice/IoU; pooled pixel precision, recall and FPR")
+    axes.flat[-1].set_visible(False)
+    fig.suptitle("Mean tile IoU and pooled pixel precision, recall and FPR")
     fig.tight_layout()
     path = Path(out_dir) / "training_curves.png"
     path.parent.mkdir(parents=True, exist_ok=True)

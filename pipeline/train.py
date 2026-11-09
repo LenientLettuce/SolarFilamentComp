@@ -71,6 +71,7 @@ from pipeline.crops import CROP_POLICY
 from pipeline.metrics import metrics_from_counts
 from pipeline.annotation_policy import prepare_training_annotations
 
+CHECKPOINT_SELECTION_METRIC = "mean_validation_tile_iou"
 
 def tile_sample_ids(cache_path, image_ids, neg_ratio, rng, max_tiles=None, *, coco=None,
                     images_dir=TRAIN_IMAGES) -> list[str]:
@@ -96,15 +97,7 @@ def flip_rotate(image, mask):
     return torch.rot90(image, k, (1, 2)), torch.rot90(mask, k, (1, 2))
 
 
-def dice_coefficient(logits, targets, threshold=0.5, smooth=1e-7):
-    # From the notebook (cell 12); computed in float32 outside autocast.
-    preds = (torch.sigmoid(logits.float()) >= threshold).float().view(-1)
-    targets = targets.float().view(-1)
-    intersection = (preds * targets).sum()
-    return ((2. * intersection + smooth) / (preds.sum() + targets.sum() + smooth)).item()
-
-
-def save_checkpoint(path, model, epoch, base_ch, val_dice=None, extra=None):
+def save_checkpoint(path, model, epoch, base_ch, val_iou=None, extra=None):
     # Notebook format (cell 25) plus pipeline metadata.
     m = model
     # Strip training/loss, compilation and parallel wrappers from saved weights.
@@ -128,8 +121,7 @@ def save_checkpoint(path, model, epoch, base_ch, val_dice=None, extra=None):
         "in_channels": 1,
         "out_channels": 1,
         "base_ch": base_ch,
-        "val_dice": float(val_dice) if val_dice is not None else -1.0,
-        "val_iou": -1.0,
+        "val_iou": float(val_iou) if val_iou is not None else -1.0,
         "epoch": int(epoch),
         "threshold": 0.5,
         "data_parallel": data_parallel,
@@ -191,11 +183,11 @@ def deadline_stop_ready(lr_scheduler, state, expired):
 def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max_batches=None, desc="",
               distributed=False, progress=True, return_metrics=False, deadline=None, ensure_batch=False,
               deadline_check_steps=1, progress_interval=5.0, model_with_loss=False,
-              profile_trace=None, profile_steps=0, lr_scheduler=None, deadline_state=None):
-    """Train/evaluate, measuring every tile's Dice/IoU and pooled pixel counts.
+              profile_trace=None, profile_steps=0, lr_scheduler=None, deadline_state=None, legacy_dice=False):
+    """Train/evaluate, measuring mean tile IoU and pooled pixel counts.
 
-    The default (loss, mean tile Dice) return remains compatible with callers.
-    ``return_metrics=True`` includes IoU, precision, recall and FPR as well.
+    Returns (loss, mean tile IoU) or a full metrics dictionary. Historical
+    experiments can explicitly request their original Dice measurement.
     Deadline collectives run on a shared batch schedule, every N completed steps
     plus the first opportunity after the guaranteed batch and CLR boundaries.
     With CLR, expiry is latched and training finishes the current full cycle.
@@ -212,8 +204,8 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
     use_amp = device.type == "cuda"
     if use_amp:
         torch.cuda.reset_peak_memory_stats(device)
-    # loss, tile Dice sum, tile IoU sum, TP, FP, FN, TN, tiles
-    totals = torch.zeros(8, dtype=torch.float64, device=device)
+    # loss, tile IoU sum, TP, FP, FN, TN, tiles; optional historical Dice sum
+    totals = torch.zeros(7 + legacy_dice, dtype=torch.float64, device=device)
     n_batches = min(len(loader), max_batches) if max_batches else len(loader)
     processed_batches = 0
     budget_expired = False
@@ -289,23 +281,24 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
             with record("pipeline/metrics"), torch.no_grad():
                 tp, fp, fn, tn = tile_confusion_counts(logits, masks)
                 union = tp + fp + fn
-                denom = 2 * tp + fp + fn
-                dice = torch.where(denom > 0, 2 * tp / denom.clamp_min(1), 1.0)
                 iou = torch.where(union > 0, tp / union.clamp_min(1), 1.0)
                 bs = imgs.size(0)
-                totals += torch.stack([loss.detach().double() * bs, dice.sum(), iou.sum(),
-                                       tp.sum(), fp.sum(), fn.sum(), tn.sum(), tp.new_tensor(bs)])
+                totals[:7] += torch.stack([loss.detach().double() * bs, iou.sum(),
+                                           tp.sum(), fp.sum(), fn.sum(), tn.sum(), tp.new_tensor(bs)])
+                if legacy_dice:
+                    denom = 2 * tp + fp + fn
+                    totals[7] += torch.where(denom > 0, 2 * tp / denom.clamp_min(1), 1.0).sum()
                 if progress and time.monotonic() - last_display >= progress_interval:
                     with record("pipeline/progress_display"):
-                        display_dice, display_iou = (totals[1:3] / totals[7]).tolist()
-                        bar.set_postfix(Dice=f"{display_dice:.4f}", IoU=f"{display_iou:.4f}", refresh=False)
+                        display_iou = (totals[1] / totals[6]).item()
+                        bar.set_postfix(IoU=f"{display_iou:.4f}", refresh=False)
                     last_display = time.monotonic()
                 processed_batches += 1
             # Do not keep the previous graph's outputs alive while the next
             # forward executes. In CUDA Graph Trees these references also
             # constrain which private-pool storage can be safely reused.
             del outputs, logits, loss, imgs, masks
-            del tp, fp, fn, tn, union, denom, dice, iou
+            del tp, fp, fn, tn, union, iou
             if profiling:
                 prof.step()
         bar.close()
@@ -317,22 +310,24 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
         dist.all_reduce(totals)
         dist.all_reduce(peaks, op=dist.ReduceOp.MAX)
     # One small host transfer after all epoch reductions, including memory peaks.
-    total_loss, total_dice, total_iou, tp, fp, fn, tn, seen, peak_allocated, peak_reserved = torch.cat(
-        (totals, peaks.to(totals))).tolist()
+    total_loss, total_iou, tp, fp, fn, tn, seen, peak_allocated, peak_reserved, *legacy = torch.cat(
+        (totals[:7], peaks.to(totals), totals[7:])).tolist()
     if not seen:
         if training and deadline is not None:
             return None
         raise ValueError("No tiles were processed in this epoch.")
     metrics = metrics_from_counts(tp, fp, fn, tn)
-    metrics.update(global_dice=metrics["dice"], global_iou=metrics["iou"],
-                   loss=total_loss / seen, dice=total_dice / seen, iou=total_iou / seen, tiles=int(seen),
+    metrics.update(global_iou=metrics["iou"], loss=total_loss / seen, iou=total_iou / seen, tiles=int(seen),
                    completed_epoch=processed_batches == len(loader), time_budget_reached=budget_expired,
                    peak_allocated_gib=peak_allocated, peak_reserved_gib=peak_reserved)
     # Keep identical metric keys in train/validation for DDP metric broadcast.
     metrics.update(optimizer_steps=optimizer_steps, amp_skipped_updates=amp_skipped_updates,
                    lr_start=lr_start, lr_last_used=lr_last_used,
                    lr_next=optimizer.param_groups[0]["lr"] if training else 0.0)
-    return metrics if return_metrics else (metrics["loss"], metrics["dice"])
+    if legacy_dice:
+        metrics['dice'] = legacy[0] / seen
+        metrics['global_dice'] = 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 1.0
+    return metrics if return_metrics else (metrics['loss'], metrics['dice' if legacy_dice else 'iou'])
 
 
 def parse_args(argv=None):
@@ -405,7 +400,7 @@ def parse_args(argv=None):
         run_name = f'unet3plus4_cat4_levels5_ds_tiles256_{args.annotation_policy}_bn_{args.batch_norm_backend}_{args.fusion_order}_{args.loss}_{args.lr_schedule}'
         if args.neg_ratio:
             run_name += f'_diskneg{args.neg_ratio}'
-        args.out_dir = OUTPUT_ROOT / 'runs' / run_name
+        args.out_dir = OUTPUT_ROOT / 'runs' / (run_name + '_val_iou')
     return args
 
 
@@ -435,18 +430,22 @@ def check_optimization_support(args, device):
     if args.fused_adam and device.type != "cuda":
         raise RuntimeError("This pipeline enables fused Adam on CUDA only. Use --no-fused-adam on CPU.")
     if args.compile:
-        if not callable(getattr(torch, "compile", None)):
-            raise RuntimeError("Model compilation requires PyTorch 2.x. Use --no-compile to run eagerly.")
-        if device.type == "cuda":
-            try:
-                import triton  # noqa: F401 -- CUDA Inductor dependency, checked before training
-            except ImportError as exc:
-                package = "triton-windows" if os.name == "nt" else "triton"
-                raise RuntimeError(
-                    f"CUDA compilation requires Triton in this Python environment. Install {package} "
-                    "matching your PyTorch version, "
-                    "restart the notebook kernel, or use --no-compile. Fused Adam can run without compilation."
-                ) from exc
+        check_compile_support(device)
+
+
+def check_compile_support(device):
+    if not callable(getattr(torch, "compile", None)):
+        raise RuntimeError("Model compilation requires PyTorch 2.x. Use --no-compile to run eagerly.")
+    if device.type == "cuda":
+        try:
+            import triton  # noqa: F401 -- CUDA Inductor dependency, checked before training
+        except ImportError as exc:
+            package = "triton-windows" if os.name == "nt" else "triton"
+            raise RuntimeError(
+                f"CUDA compilation requires Triton in this Python environment. Install {package} "
+                "matching your PyTorch version, "
+                "restart the notebook kernel, or use --no-compile. Fused Adam can run without compilation."
+            ) from exc
 
 
 def _worker_main(argv=None) -> Path | None:
@@ -466,7 +465,7 @@ def _worker_main(argv=None) -> Path | None:
     if device.type == "cuda":
         torch.cuda.set_device(device)
     if world > 1:
-        backend = ddp_backend(args, device)
+        backend = ddp_backend(device, args.ddp_backend)
         init_method = ("file:///" + args.ddp_init_file.resolve().as_posix().lstrip("/")
                        if args.ddp_init_file else "env://")
         print(f"Initializing DDP rank {rank}/{world} on {device} with {backend}", flush=True)
@@ -479,15 +478,15 @@ def _worker_main(argv=None) -> Path | None:
             dist.destroy_process_group()
 
 
-def ddp_backend(args, device):
+def ddp_backend(device, backend="auto"):
     if not dist.is_available():
         raise RuntimeError("This PyTorch build does not include distributed training.")
     if device.type == "cuda":
-        if args.ddp_backend == "gloo" or not dist.is_nccl_available():
+        if backend == "gloo" or not dist.is_nccl_available():
             raise RuntimeError("CUDA DDP in this pipeline requires NCCL. Use a CUDA PyTorch build on "
                                "Linux/WSL2 or Kaggle with multiple GPUs, or disable DDP (--no-ddp / USE_DDP=False).")
         return "nccl"
-    if args.ddp_backend == "nccl" or not dist.is_gloo_available():
+    if backend == "nccl" or not dist.is_gloo_available():
         raise RuntimeError("CPU DDP requires the Gloo backend.")
     return "gloo"
 
@@ -624,10 +623,11 @@ def train_run(args, device, rank=0, world=1):
             "time_budget_stop": "cycle_end" if lr_scheduler is not None else "batch",
             "ddp_backend": dist.get_backend() if distributed else None,
             "sampler_padding": sampler.total_size - len(dataset) if distributed else 0,
-            "metric_aggregation": "mean_tile_dice_iou_and_pooled_pixel_confusion",
+            "metric_aggregation": "mean_tile_iou_and_pooled_pixel_confusion",
+            "checkpoint_selection_metric": CHECKPOINT_SELECTION_METRIC,
             "metric_threshold": 0.5}
     best_path, last_path = args.out_dir / "best_model.pth", args.out_dir / "last_model.pth"
-    history, best_dice = [], -1.0
+    history, best_iou = [], -1.0
     deadline_state = {}
     try:
         for epoch in range(1, args.epochs + 1):
@@ -658,31 +658,30 @@ def train_run(args, device, rank=0, world=1):
                                        dtype=torch.float64, device=metric_device)
                 dist.broadcast(metrics, src=0)
                 val_metrics = dict(zip(keys, metrics.tolist()))
-            val_dice = val_metrics["dice"]
+            val_iou = val_metrics["iou"]
             history.append({"epoch": epoch,
                             **{f"train_{k}": v for k, v in train_metrics.items()},
                             **{f"val_{k}": v for k, v in val_metrics.items()},
                             "minutes": (time.time() - start) / 60})
             if rank == 0:
                 pd.DataFrame(history).to_csv(args.out_dir / "training_history.csv", index=False)
-                checkpoint_meta = {**meta, "val_iou": val_metrics["iou"],
+                checkpoint_meta = {**meta,
                                    "lr_scheduler_state_dict": (lr_scheduler.state_dict() if lr_scheduler else None),
                                    "train_metrics": train_metrics, "val_metrics": val_metrics,
                                    "training_elapsed_minutes": (time.monotonic() - training_start) / 60}
-                save_checkpoint(last_path, model, epoch, args.base_ch, val_dice, checkpoint_meta)
-                if val_dice > best_dice:
-                    best_dice = val_dice
-                    save_checkpoint(best_path, model, epoch, args.base_ch, val_dice, checkpoint_meta)
+                save_checkpoint(last_path, model, epoch, args.base_ch, val_iou, checkpoint_meta)
+                if val_iou > best_iou:
+                    best_iou = val_iou
+                    save_checkpoint(best_path, model, epoch, args.base_ch, val_iou, checkpoint_meta)
                 print(f"epoch {epoch:02d} train_loss={train_metrics['loss']:.4f} "
-                      f"train_Dice={train_metrics['dice']:.4f} train_IoU={train_metrics['iou']:.4f} "
-                      f"val_loss={val_metrics['loss']:.4f} val_Dice={val_dice:.4f} "
+                      f"train_IoU={train_metrics['iou']:.4f} val_loss={val_metrics['loss']:.4f} "
                       f"val_IoU={val_metrics['iou']:.4f} precision={val_metrics['precision']:.4f} "
                       f"recall={val_metrics['recall']:.4f} FPR={val_metrics['false_positive_rate']:.6f} "
                       f"LR={train_metrics.get('lr_start', optimizer.param_groups[0]['lr']):.2e}->"
                       f"{train_metrics.get('lr_next', optimizer.param_groups[0]['lr']):.2e} "
                       f"train_peak_VRAM={train_metrics.get('peak_allocated_gib', 0):.2f}GiB "
                       f"train_peak_reserved={train_metrics.get('peak_reserved_gib', 0):.2f}GiB "
-                      f"best_Dice={best_dice:.4f}", flush=True)
+                      f"best_IoU={best_iou:.4f}", flush=True)
             if distributed:
                 dist.barrier()
             # A rank-zero decision avoids one worker starting the next epoch
@@ -696,7 +695,7 @@ def train_run(args, device, rank=0, world=1):
             if stop:
                 if rank == 0:
                     print("Training time budget reached; continuing with best_model.pth "
-                          f"(best validation Dice={best_dice:.4f}).", flush=True)
+                          f"(best validation IoU={best_iou:.4f}).", flush=True)
                 break
         return best_path
     finally:
@@ -728,7 +727,7 @@ def launch_training(argv=None, *, processes=None) -> Path | None:
         raise ValueError("The global --batch-size must be positive and divisible by the number of DDP processes.")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     check_optimization_support(args, device)
-    ddp_backend(args, device)
+    ddp_backend(device, args.ddp_backend)
     if device.type == "cuda" and world > torch.cuda.device_count():
         raise ValueError("DDP needs one visible CUDA GPU per worker process.")
     args.out_dir.mkdir(parents=True, exist_ok=True)

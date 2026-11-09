@@ -309,11 +309,11 @@ def train_one(variant, seed):
             start=time.monotonic()
             train_metrics=run_epoch(training,loaders['train'],criterion,DEVICE,optimizer,scaler,
                                     desc=f'{variant} seed {seed} epoch {epoch}/{EPOCHS}',return_metrics=True,
-                                    model_with_loss=COMPILE_MODEL)
+                                    model_with_loss=COMPILE_MODEL,legacy_dice=True)
             if DEVICE.type=='cuda':torch.cuda.synchronize(DEVICE)
             train_seconds=time.monotonic()-start
-            val_metrics=run_epoch(model,loaders['val'],criterion,DEVICE,desc='validation',return_metrics=True)
-            small_metrics=run_epoch(model,loaders['small'],criterion,DEVICE,desc='small targets',return_metrics=True) if len(datasets['small']) else dict(dice=float('nan'),tiles=0)
+            val_metrics=run_epoch(model,loaders['val'],criterion,DEVICE,desc='validation',return_metrics=True,legacy_dice=True)
+            small_metrics=run_epoch(model,loaders['small'],criterion,DEVICE,desc='small targets',return_metrics=True,legacy_dice=True) if len(datasets['small']) else dict(dice=float('nan'),tiles=0)
             row=dict(epoch=epoch,train_seconds=train_seconds,epoch_seconds=time.monotonic()-start,
                      **{'train_'+k:v for k,v in train_metrics.items()},**{'val_'+k:v for k,v in val_metrics.items()},
                      val_small_dice=small_metrics['dice'],val_small_tiles=small_metrics['tiles'])

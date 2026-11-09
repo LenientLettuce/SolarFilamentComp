@@ -32,3 +32,10 @@ dense_run/dense_best.pth
 /tests/gap_reinference_runs
 /experiments
 /Best_Image
+/inference_round2
+/inference_round3
+/inference_round4
+/inference_round5
+/inference_study
+/New_Best_Model
+pipeline.zip
