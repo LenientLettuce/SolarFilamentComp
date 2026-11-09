@@ -22,6 +22,7 @@ from PIL import Image
 from pycocotools import mask as mask_utils
 from torch.utils.data import Dataset
 from pipeline.crops import CROP_POLICY, DenseCropPlanner
+from pipeline.data import annotations_by_drawing, drawings_by_file, load_gray
 
 try:
     import cv2
@@ -35,6 +36,7 @@ CACHE_SCHEMA_VERSION = 1
 DEFAULT_TILE_SIZE = 256
 CODEC = "raw-uint8-image-coco-rle-mask-v1"
 RASTERIZER = "pycocotools-coco-v1"
+NEGATIVE_TILE_POLICY = {"min_disk_fraction": 0.8, "annotations": "all_original_drawings"}
 
 
 def _sha256_file(path: Path) -> str:
@@ -394,29 +396,59 @@ def sample_ids_for_source_images(
     only_positive: bool = False,
 ) -> list[str]:
     """Select tile IDs for an external train/validation list of image IDs."""
+    filter_clause = 'AND has_filament = 1' if only_positive else ''
+    return [row[0] for row in _sample_rows(cache_path, source_image_ids, 'sample_id', filter_clause)]
+
+
+def eligible_negative_tile_ids(cache_path, source_image_ids, coco, images_dir) -> list[str]:
+    """Find empty cached crops with enough disk and no original annotation in any drawing."""
+    from pipeline.components import largest_solar_disk
+
+    candidates = defaultdict(list)
+    for sample_id, name, y, x, height, width in _sample_rows(
+        cache_path, source_image_ids, 'sample_id, source_file, y, x, height, width', 'AND has_filament = 0'
+    ):
+        candidates[name].append((sample_id, np.s_[y:y+height, x:x+width]))
+    by_file = drawings_by_file(coco)
+    by_drawing = annotations_by_drawing(coco)
+    result = []
+    for name, tiles in candidates.items():
+        image = load_gray(Path(images_dir) / name)
+        disk = largest_solar_disk(image, fallback_full_image=False)
+        if not disk.any():
+            continue
+        height, width = image.shape
+        originals = [annotation for drawing_id in by_file[name] for annotation in by_drawing[drawing_id]]
+        annotated = _rasterize_mask(width, height, originals)
+        for sample_id, crop in tiles:
+            disk_crop = disk[crop]
+            if (np.count_nonzero(disk_crop) >= NEGATIVE_TILE_POLICY['min_disk_fraction'] * disk_crop.size
+                    and not annotated[crop].any()):
+                result.append(sample_id)
+    return result
+
+
+def _sample_rows(cache_path, source_image_ids, columns, filter_clause):
     requested = [str(item) for item in source_image_ids]
     if not requested:
-        return []
-    result: list[str] = []
+        return
     connection = sqlite3.connect(f"file:{Path(cache_path).resolve().as_posix()}?mode=ro", uri=True)
     try:
         # Stay below SQLite's commonly configured 999-variable limit.
         for start in range(0, len(requested), 900):
             group = requested[start : start + 900]
             placeholders = ",".join("?" for _ in group)
-            positive_clause = " AND has_filament = 1" if only_positive else ""
             rows = connection.execute(
                 f"""
-                SELECT sample_id FROM samples
-                WHERE source_image_id IN ({placeholders}){positive_clause}
+                SELECT {columns} FROM samples
+                WHERE source_image_id IN ({placeholders}) {filter_clause}
                 ORDER BY source_image_id, tile_row, tile_col
                 """,
                 group,
             )
-            result.extend(row[0] for row in rows)
+            yield from rows
     finally:
         connection.close()
-    return result
 
 
 class CachedFilamentTileDataset(Dataset):

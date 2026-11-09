@@ -94,6 +94,13 @@ Set `ANNOTATION_POLICY="none"` in the notebook or `--annotation-policy none` on
 the CLI to use original targets. This policy does not impose the ablation's
 equal-sample cap on normal training: ordinary positive-tile sampling is retained.
 
+`NEGATIVE_TILE_RATIO=0.25` in the notebook adds up to one negative per four
+positive tiles in both the training and validation sets. The CLI enables it
+with `--neg-ratio 0.25`. Each negative has at least 80% detected solar-disk
+coverage and no filament pixels in any original drawing of that image. The
+sampler uses the existing tile cache, and checkpoints record the ratio and rule.
+Set the ratio to `0` for positive tiles only.
+
 1. ZIP this entire `pipeline/` folder, including `cache.py`, `metrics.py`, and
    `report.py`. Both a ZIP containing `pipeline/...` and a ZIP of its contents work.
 2. Upload the ZIP as a private Kaggle dataset. Attach that dataset and the MAGFiLO

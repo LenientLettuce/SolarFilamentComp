@@ -3,9 +3,8 @@
 Differences from ``old/AnalyzeFilaments.ipynb``, each fixing a problem found in review:
 
 * the split is by file name (``pipeline.data``), so validation files never appear in training;
-* by default only tiles that contain a filament are used: the model's job is "a filament
-  is here, outline it". ``--neg-ratio N`` adds N empty tiles per filament tile, if the
-  validation PQ shows too many false filaments on empty disk;
+* by default only tiles that contain a filament are used. ``--neg-ratio N`` adds
+  up to N on-disk, annotation-free tiles per positive tile;
 * tiles come from the persistent cache (``pipeline/cache.py``), one sample per annotator drawing;
 * random flips and 90-degree rotations (the metric ignores chirality, so mirroring is safe).
 
@@ -46,10 +45,12 @@ from torch.utils.data.distributed import DistributedSampler
 from tqdm.auto import tqdm
 
 from pipeline.cache import (
+    NEGATIVE_TILE_POLICY,
     RASTERIZER,
     CachedFilamentTileDataset,
     build_cache,
     default_cache_path,
+    eligible_negative_tile_ids,
     sample_ids_for_source_images,
 )
 from pipeline.data import (
@@ -71,13 +72,18 @@ from pipeline.metrics import metrics_from_counts
 from pipeline.annotation_policy import prepare_training_annotations
 
 
-def tile_sample_ids(cache_path, image_ids, neg_ratio, rng, max_tiles=None) -> list[str]:
-    """All positive tiles plus ``neg_ratio`` empty tiles per positive one."""
-    positives = sample_ids_for_source_images(cache_path, image_ids, only_positive=True)
-    positive_set = set(positives)
-    negatives = [s for s in sample_ids_for_source_images(cache_path, image_ids) if s not in positive_set]
-    n_neg = min(len(negatives), int(round(neg_ratio * len(positives))))
-    chosen = positives + (rng.choice(negatives, size=n_neg, replace=False).tolist() if n_neg else [])
+def tile_sample_ids(cache_path, image_ids, neg_ratio, rng, max_tiles=None, *, coco=None,
+                    images_dir=TRAIN_IMAGES) -> list[str]:
+    """Select positives and a seeded sample of eligible negatives without replacement."""
+    image_ids = list(image_ids)
+    chosen = sample_ids_for_source_images(cache_path, image_ids, only_positive=True)
+    requested = round(neg_ratio * len(chosen))
+    if requested:
+        if coco is None:
+            coco = load_coco()
+        negatives = eligible_negative_tile_ids(cache_path, image_ids, coco, images_dir)
+        count = min(requested, len(negatives))
+        chosen.extend(rng.choice(negatives, size=count, replace=False).tolist())
     rng.shuffle(chosen)
     return chosen[:max_tiles] if max_tiles is not None else chosen
 
@@ -379,7 +385,8 @@ def parse_args(argv=None):
     p.add_argument("--ddp-backend", choices=("auto", "nccl", "gloo"), default="auto",
                    help="auto selects NCCL for CUDA, Gloo for CPU; CUDA DDP requires NCCL")
     p.add_argument("--ddp-init-file", type=Path, help=argparse.SUPPRESS)
-    p.add_argument("--neg-ratio", type=float, default=0.0, help="empty tiles per positive tile (0 = filament tiles only)")
+    p.add_argument("--neg-ratio", type=float, default=0.0,
+                   help="on-disk, annotation-free tiles per positive tile (0 = filament tiles only)")
     p.add_argument("--annotation-policy", choices=("ratio2", "none"), default="ratio2",
                    help="training targets: ratio2 keeps the single mask below 2x fragment-union area, "
                         "otherwise retains fragments; one-to-one pairs below 50%% foreground "
@@ -392,8 +399,13 @@ def parse_args(argv=None):
     p.add_argument("--data-fraction", type=data_fraction, default=1.0,
                    help="fraction of train/validation files to use, from 0 (skip) to 1 (all)")
     args = p.parse_args(argv)
+    if not math.isfinite(args.neg_ratio) or args.neg_ratio < 0:
+        p.error("--neg-ratio must be finite and nonnegative")
     if args.out_dir is None:
-        args.out_dir = OUTPUT_ROOT / 'runs' / f'unet3plus4_cat4_levels5_ds_tiles256_{args.annotation_policy}_bn_{args.batch_norm_backend}_{args.fusion_order}_{args.loss}_{args.lr_schedule}'
+        run_name = f'unet3plus4_cat4_levels5_ds_tiles256_{args.annotation_policy}_bn_{args.batch_norm_backend}_{args.fusion_order}_{args.loss}_{args.lr_schedule}'
+        if args.neg_ratio:
+            run_name += f'_diskneg{args.neg_ratio}'
+        args.out_dir = OUTPUT_ROOT / 'runs' / run_name
     return args
 
 
@@ -530,9 +542,9 @@ def train_run(args, device, rank=0, world=1):
         dist.barrier()
 
     train_ids = tile_sample_ids(cache_path, train_image_ids,
-                                args.neg_ratio, rng, args.max_train_tiles)
+                                args.neg_ratio, rng, args.max_train_tiles, coco=coco)
     val_ids = tile_sample_ids(cache_path, val_image_ids,
-                              args.neg_ratio, rng, args.max_val_tiles)
+                              args.neg_ratio, rng, args.max_val_tiles, coco=coco)
     if rank == 0:
         print(f"device={device} train tiles={len(train_ids)} val tiles={len(val_ids)}", flush=True)
     if not train_ids or not val_ids:
@@ -600,6 +612,7 @@ def train_run(args, device, rank=0, world=1):
                             if args.loss == "bce_soft_iou" else None),
             "lr_schedule": lr_schedule,
             "split": split, "neg_ratio": args.neg_ratio, "cache_path": str(cache_path),
+            "negative_tile_policy": NEGATIVE_TILE_POLICY if args.neg_ratio else None,
             "mask_rasterizer": RASTERIZER,
             "data_fraction": args.data_fraction, "seed": args.seed,
             "compiled": args.compile, "compile_mode": args.compile_mode if args.compile else None,

@@ -27,8 +27,8 @@ DEFAULT_COMPONENT_FILTER = {
 }
 
 
-def largest_solar_disk(gray: np.ndarray) -> np.ndarray:
-    """Largest Otsu foreground region, closed and eroded to exclude the limb."""
+def largest_solar_disk(gray: np.ndarray, *, fallback_full_image: bool = True) -> np.ndarray:
+    """Largest Otsu region eroded at the limb, optionally rejecting ambiguous uniform frames."""
     smooth = cv2.GaussianBlur(gray, (0, 0), sigmaX=5.0, sigmaY=5.0)
     _, non_black = cv2.threshold(smooth, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     non_black = cv2.morphologyEx(
@@ -37,7 +37,9 @@ def largest_solar_disk(gray: np.ndarray) -> np.ndarray:
     )
     count, labels, stats, _ = cv2.connectedComponentsWithStats(non_black, connectivity=8)
     if count <= 1:
-        return np.ones_like(gray, dtype=bool)
+        return np.full(gray.shape, fallback_full_image, dtype=bool)
+    if not fallback_full_image and non_black.all():
+        return np.zeros_like(gray, dtype=bool)
     largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     disk = (labels == largest).astype(np.uint8)
     radius = max(3, int(round(min(gray.shape) * 0.02)))
