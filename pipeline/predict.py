@@ -243,8 +243,8 @@ def main(argv=None):
     p.add_argument("--out", type=Path, default=OUTPUT_ROOT / "submission.csv")
     p.add_argument("--data-fraction", type=data_fraction, default=1.0)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--proposal-preset", metavar="locked|PATH",
-                   help="use the locked round-five detector and scorers, or load trained proposal weights")
+    p.add_argument("--proposal-preset", metavar="PATH",
+                   help="load a proposal bundle from the scratch trainer")
     p.add_argument("--postprocess", type=Path,
                    help="JSON from pipeline.evaluate (threshold, min_area, close_px)")
     p.add_argument("--stride", type=int, help="defaults to saved validation stride, otherwise 256")

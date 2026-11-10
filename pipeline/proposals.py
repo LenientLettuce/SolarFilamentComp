@@ -1,5 +1,6 @@
-"""Optional learned proposal inference for the frozen New_Best_Model checkpoint."""
+"""Inference and evaluation for trained proposal models."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -10,9 +11,30 @@ import torch
 from pycocotools import mask as coco_mask
 from tqdm.auto import tqdm
 
-from inference_round5.predict import PRESET, edit, load_locked, prediction_inputs
 from pipeline.data import TRAIN_IMAGES, fraction_subset, load_coco, load_gray
+from pipeline.proposal_candidates import Anchors, Bank, graph_features
+from pipeline.proposal_candidates import edit as edit_anchors
+from pipeline.proposal_detector import CenterDetector
+from pipeline.proposal_inference import proposal_inputs
+from pipeline.proposal_metrics import BANDS, areas_of, band_counts, describe, overlaps
+from pipeline.proposal_scorers import Agreement, MidVerifier, assign_peak, features, predict, score
 from pipeline.submission import mask_to_counts
+
+
+@dataclass
+class TrainedProposals:
+    components: dict
+    validation_files: list[str]
+
+
+def new_scorers(mask_columns, device):
+    return {"mask": tuple(MidVerifier(mask_columns) for _ in range(2)),
+            "center": tuple(Agreement().to(device) for _ in range(2))}
+
+
+def mask_features(info):
+    graph = graph_features(info.bank.areas, info.containment, info.sources)
+    return np.column_stack((info.features, graph))
 
 
 def digest(path):
@@ -23,36 +45,43 @@ def digest(path):
     return result.hexdigest()
 
 
-def trainable_components(state):
-    _, (_, (_, _, _, models), _), center, _ = state
-    return {"detector": (models["proposal"],),
-            "mask": models["detector_verifiers"], "center": center}
-
-
 def load_proposal_preset(device, checkpoint, preset):
     cv2.setNumThreads(2)
     torch.set_num_threads(2)
-    state = load_locked(device, checkpoint)
-    if preset == "locked":
-        return state
     bundle = torch.load(Path(preset), map_location="cpu", weights_only=True)
-    if (bundle.get("version") != 1 or bundle.get("preset_sha256") != digest(PRESET)
-            or bundle.get("checkpoint_sha256") != state[0]["checkpoint_sha256"]):
-        raise ValueError("Proposal weights require their original locked preset and checkpoint")
-    components = trainable_components(state)
+    if bundle.get("version") != 2:
+        raise ValueError("Expected a proposal bundle produced by the scratch trainer")
+    if bundle.get("checkpoint_sha256") != digest(checkpoint):
+        raise ValueError("Proposal weights require the segmenter checkpoint used to fit them")
+    components = new_scorers(bundle["mask_columns"], device)
+    components["detector"] = (CenterDetector(wide=True).to(device),)
+    state = TrainedProposals(components, bundle["confirmation_files"])
     weights = bundle["weights"]
     if set(weights) != set(components):
         raise ValueError("Proposal bundle is missing trained components")
     for name, models in components.items():
         for model, weight in zip(models, weights[name], strict=True):
             model.load_state_dict(weight, strict=True)
+            model.eval()
     return state
 
 
 def predict_rles(model, image, device, state):
-    info, probability, peaks, embedding = prediction_inputs(model, image, device, state)
-    masks, _ = edit(info, image, probability, peaks, embedding, state)
-    return masks
+    components = state.components
+    info, peaks, embedding = proposal_inputs(model, image, device, components["detector"][0])
+    bank = info.bank
+    if not bank.rles:
+        return []
+    x = mask_features(info)
+    quality = np.mean([score(member, x)[:, 0] for member in components["mask"]], axis=0)
+    x = features(peaks, embedding)
+    agreement = np.mean([predict(member, x) for member in components["center"]], axis=0)
+    _, estimates, inside = assign_peak(peaks, info.features, agreement)
+    quality += .10 * estimates[:, 1] * inside
+    anchors = Anchors(bank.areas, info.containment, info.sources, bank.baseline)
+    rule = dict(extra=True, add=.15, drop=.06, swap_floor=.20, margin=.035)
+    keep = edit_anchors(anchors, quality, rule)
+    return [bank.rles[index] for index in np.flatnonzero(keep)]
 
 
 def predict_proposal_counts(model, paths, device, state):
@@ -64,50 +93,38 @@ def predict_proposal_counts(model, paths, device, state):
 
 
 def evaluate_proposals(checkpoint, preset, out_dir, fraction, seed, max_files):
-    from inference_round2.candidates import Bank
-    from inference_round2.evaluation import overlaps
-    from inference_round3.audit import band_counts, describe
-    from inference_round3.confirm import intervals
-    from inference_round5.geometry import areas_of
     from pipeline.evaluate import ground_truth
     from pipeline.models import load_checkpoint
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    locked = load_proposal_preset(device, checkpoint, "locked")
-    states = {"locked": locked}
-    if preset != "locked":
-        states["trained"] = load_proposal_preset(device, checkpoint, preset)
-    names = fraction_subset(locked[0]["confirmation"], fraction, seed)[:max_files]
+    state = load_proposal_preset(device, checkpoint, preset)
+    names = fraction_subset(state.validation_files, fraction, seed)[:max_files]
     if not names:
-        raise ValueError("No confirmation frames selected")
+        raise ValueError("No validation frames selected")
     model, _ = load_checkpoint(checkpoint, device)
     truth = ground_truth(load_coco(), names)
-    rows = {}
-    sizes = {key: [] for key in states}
-    small = {key: np.zeros(2, dtype=int) for key in states}
-    for name in tqdm(names, desc="proposal confirmation"):
+    counts = np.zeros((len(BANDS) + 1, 4))
+    smallest = None
+    small = np.zeros(2, dtype=int)
+    for name in tqdm(names, desc="proposal validation"):
         image = load_gray(TRAIN_IMAGES / name)
-        row = []
-        for key, state in states.items():
-            masks = predict_rles(model, image, device, state)
-            areas = areas_of(masks)
-            iou, drawings, actual = overlaps(Bank(masks, areas, None, None, None, None), truth[name])
-            row.append(band_counts(iou, areas, actual, drawings))
-            sizes[key].extend(areas.tolist())
-            in_band = (actual >= 200) & (actual < 400)
-            small[key] += [((iou > .5).any(axis=0) & in_band).sum(), in_band.sum()]
-        rows[name] = np.stack(row)
+        masks = predict_rles(model, image, device, state)
+        areas = areas_of(masks)
+        iou, drawings, actual = overlaps(Bank(masks, areas, None, None, None, None), truth[name])
+        counts += band_counts(iou, areas, actual, drawings)
+        if len(areas):
+            minimum = int(areas.min())
+            smallest = minimum if smallest is None else min(smallest, minimum)
+        in_band = (actual >= 200) & (actual < 400)
+        small += [((iou > .5).any(axis=0) & in_band).sum(), in_band.sum()]
     report = {
         "files": names,
-        "preset": preset,
-        "weights_sha256": None if preset == "locked" else digest(preset),
-        "metrics": dict(zip(states, (describe(counts) for counts in sum(rows.values())), strict=True)),
-        "annotations_200_399_px": {key: dict(matched=int(pair[0]), total=int(pair[1]))
-                                   for key, pair in small.items()},
-        "smallest_prediction_px": {key: min(areas, default=None) for key, areas in sizes.items()},
+        "preset": str(preset),
+        "weights_sha256": digest(preset),
+        "metrics": {"trained": describe(counts)},
+        "annotations_200_399_px": {"trained": dict(matched=int(small[0]), total=int(small[1]))},
+        "smallest_prediction_px": {"trained": smallest},
     }
-    if len(states) == 2:
-        report["trained_minus_locked_95"] = intervals(rows)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "proposal_confirmation.json"
     path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

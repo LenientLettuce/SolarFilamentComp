@@ -1,16 +1,20 @@
 """Small synthetic checks: training, component selection, averaging, stitching, RLE/PQ/CSV.
 
-    python -m pipeline.check
+    python tests/pipeline_check.py
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cv2
 import numpy as np

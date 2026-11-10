@@ -8,5 +8,4 @@ Stages (each module also runs as ``python -m pipeline.<module>``):
 4. ``submission``  pycocotools RLE counts, CSV writer and validator
 5. ``evaluate``    local Panoptic Quality (the leaderboard metric) and threshold tuning
 
-``check`` holds the self-tests: ``python -m pipeline.check``.
 """

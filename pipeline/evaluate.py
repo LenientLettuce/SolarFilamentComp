@@ -227,8 +227,8 @@ def sweep(prob_maps, gt, thresholds, min_areas, close_pxs, bridges=None, small_m
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--checkpoint", type=Path, required=True)
-    p.add_argument("--proposal-preset", metavar="locked|PATH",
-                   help="evaluate learned proposal inference on the fixed confirmation cohort")
+    p.add_argument("--proposal-preset", metavar="PATH",
+                   help="evaluate the trained proposal bundle on its held-out validation split")
     p.add_argument("--out-dir", type=Path, help="defaults to the checkpoint's folder")
     p.add_argument("--max-files", type=int, help="evaluate on the first N validation files only")
     p.add_argument("--data-fraction", type=data_fraction, default=1.0)

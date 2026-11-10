@@ -1,7 +1,9 @@
-"""Fine-tune the auxiliary proposal models with a shared wall-clock budget."""
+"""Fit the auxiliary proposal models with a shared wall-clock budget."""
 
 import argparse
 import os
+import subprocess
+import sys
 from contextlib import ExitStack
 from datetime import timedelta
 from pathlib import Path
@@ -12,19 +14,15 @@ import numpy as np
 import torch
 import torch.distributed as dist
 
-from inference_round2.evaluation import overlaps
-from inference_round3.candidates import graph_features
-from inference_round3.detector import data_for, detect, fit_detector
-from inference_round3.evaluation import Frame
-from inference_round3.verifier import examples, train_stage
-from inference_round5.agreement import drawings_for, features, fit, labels
-from inference_round5.predict import prediction_inputs
-from inference_study.study import MODEL, validation_cohorts
-from pipeline.data import OUTPUT_ROOT, TRAIN_IMAGES, load_coco, load_gray
+from pipeline.proposal_detector import data_for, detect, fit_detector
+from pipeline.proposal_inference import proposal_inputs
+from pipeline.proposal_metrics import Frame, overlaps
+from pipeline.proposal_scorers import drawings_for, examples, features, fit, labels, train_stage
+from pipeline.data import OUTPUT_ROOT, PROJECT_ROOT, TRAIN_IMAGES, fraction_subset, load_coco, load_gray
 from pipeline.evaluate import ground_truth
 from pipeline.models import load_checkpoint
 from pipeline.proposal_training import ProposalTraining
-from pipeline.proposals import PRESET, digest, load_proposal_preset, trainable_components
+from pipeline.proposals import digest, mask_features, new_scorers
 from pipeline.train import check_compile_support, ddp_backend
 
 
@@ -33,16 +31,15 @@ def check_time(deadline):
         raise TimeoutError("The proposal training budget expired before every component could be fitted")
 
 
-def mask_examples(model, state, names, device, deadline):
+def mask_examples(model, detector, names, device, deadline):
     truth = ground_truth(load_coco(), names)
     frames = []
     for index, name in enumerate(names, 1):
         check_time(deadline)
-        info, _, _, _ = prediction_inputs(model, load_gray(TRAIN_IMAGES / name), device, state)
+        info, _, _ = proposal_inputs(model, load_gray(TRAIN_IMAGES / name), device, detector)
         bank = info.bank
         iou, sizes, areas = overlaps(bank, truth[name])
-        graph = graph_features(bank.areas, info.containment, info.sources)
-        frames.append(Frame(name, bank.areas, np.column_stack((info.features, graph)),
+        frames.append(Frame(name, bank.areas, mask_features(info),
                             info.original, info.containment, info.sources, iou, sizes, areas))
         if index % 10 == 0 or index == len(names):
             print(f"Mask scorer fitting frames {index}/{len(names)}", flush=True)
@@ -89,14 +86,17 @@ def fit_components(checkpoint_path, out, minutes, runtime, scratch, started):
     distributed = runtime.world > 1
     deadline = started + minutes * 60
     detector_deadline = started + minutes * 60 * .60
-    state = load_proposal_preset(device, checkpoint_path, "locked")
-    components = trainable_components(state)
-    detector, = components["detector"]
     if primary:
+        checkpoint_sha256 = digest(checkpoint_path)
         segmenter, checkpoint = load_checkpoint(checkpoint_path, device)
         segmenter.requires_grad_(False)
-        cohorts = validation_cohorts(checkpoint)
         names = sorted(checkpoint["split"]["train"])
+        confirmation = sorted(checkpoint["split"]["val"])
+        if not names or not confirmation or set(names) & set(confirmation):
+            raise ValueError("Proposal training requires nonempty, disjoint checkpoint train and validation splits")
+        # Limit expensive full-frame feature generation to a seeded fitting subset.
+        tune = fraction_subset(names, min(47 / len(names), 1.), checkpoint.get("seed", 42))[:47]
+        cohorts = {"confirmation": confirmation}
         images, targets = data_for(checkpoint, cohorts, root=scratch, min_area=200,
                                    check_budget=lambda: check_time(detector_deadline))
     if distributed:
@@ -105,9 +105,8 @@ def fit_components(checkpoint_path, out, minutes, runtime, scratch, started):
         images = np.load(scratch / "images.npy", mmap_mode="r")
         targets = np.load(scratch / "targets.npy", mmap_mode="r")
     try:
-        fitted, stats = fit_detector(images, targets, 92, device, wide=True,
-                                     deadline=detector_deadline, initial=detector.state_dict(),
-                                     rate=.00042, runtime=runtime)
+        detector, stats = fit_detector(images, targets, 92, device, wide=True,
+                                       deadline=detector_deadline, runtime=runtime)
     finally:
         images._mmap.close()
         targets._mmap.close()
@@ -115,10 +114,7 @@ def fit_components(checkpoint_path, out, minutes, runtime, scratch, started):
         raise TimeoutError("No detector training batches fit in the budget")
 
     if primary:
-        detector.load_state_dict(fitted.state_dict())
-    del fitted
-    if primary:
-        mask_data = mask_examples(segmenter, state, cohorts["tune"], device, deadline)
+        mask_data = mask_examples(segmenter, detector, tune, device, deadline)
         del segmenter, checkpoint
         center_data = center_examples(detector, names, device, deadline)
         if distributed:
@@ -129,6 +125,14 @@ def fit_components(checkpoint_path, out, minutes, runtime, scratch, started):
         with np.load(scratch / "scorers.npz") as arrays:
             mask_data = tuple(arrays[key] for key in arrays.files[:3])
             center_data = tuple(arrays[key] for key in arrays.files[3:])
+    torch.manual_seed(2811)
+    components = new_scorers(mask_data[0].shape[1], device)
+    components["detector"] = (detector,)
+    for kind, data, minimum in (("mask", mask_data, .005), ("center", center_data, .003)):
+        features_tensor = torch.from_numpy(data[0])
+        for model in components[kind]:
+            model.center.copy_(features_tensor.mean(0))
+            model.scale.copy_(features_tensor.std(0, unbiased=False).clamp_min(minimum))
     # Share the remaining optimization time so each scorer gets a turn.
     jobs = [("mask", i, model) for i, model in enumerate(components["mask"])]
     jobs += [("center", i, model) for i, model in enumerate(components["center"])]
@@ -141,10 +145,11 @@ def fit_components(checkpoint_path, out, minutes, runtime, scratch, started):
         torch.manual_seed(2811 + index + runtime.rank)
         if kind == "mask":
             count = train_stage(model, mask_data, epochs=(62, 53)[index],
-                                ranking=(.38, .15)[index], lr=.00075, deadline=stage_end, runtime=runtime)
+                                ranking=(.38, .15)[index], lr=.0018,
+                                deadline=stage_end, runtime=runtime)
         else:
             _, count = fit(model, center_data, device, seed=4905 + index,
-                           epochs=54, rate=.00085, deadline=stage_end, runtime=runtime)
+                           epochs=54, rate=.002, deadline=stage_end, runtime=runtime)
         if not count:
             raise TimeoutError(f"No training batches fit for {kind} scorer {index + 1}")
         steps[kind].append(count)
@@ -154,12 +159,12 @@ def fit_components(checkpoint_path, out, minutes, runtime, scratch, started):
     if not primary:
         return
     bundle = {
-        "version": 1,
-        "preset_sha256": digest(PRESET),
-        "checkpoint_sha256": state[0]["checkpoint_sha256"],
+        "version": 2,
+        "mask_columns": mask_data[0].shape[1],
+        "checkpoint_sha256": checkpoint_sha256,
         "weights": {name: [model.cpu().state_dict() for model in models]
                     for name, models in components.items()},
-        "fitting_files": {"detector_and_center": names, "mask": cohorts["tune"]},
+        "fitting_files": {"detector_and_center": names, "mask": tune},
         "confirmation_files": cohorts["confirmation"],
         "stats": {"detector": stats, "scorer_steps": steps, "detector_min_area": 200,
                   "budget_minutes": minutes, "elapsed_seconds": perf_counter() - started,
@@ -174,7 +179,8 @@ def fit_components(checkpoint_path, out, minutes, runtime, scratch, started):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, default=MODEL)
+    parser.add_argument("--checkpoint", type=Path, required=True,
+                        help="segmenter checkpoint from your training run")
     parser.add_argument("--out", type=Path, default=OUTPUT_ROOT / "runs/proposals/weights.pt")
     parser.add_argument("--max-training-minutes", type=float, default=45.0,
                         help="shared wall-clock budget for preparation and fitting (maximum 45)")
@@ -205,6 +211,15 @@ def main(argv=None):
     finally:
         if world > 1:
             dist.destroy_process_group()
+
+
+def launch_training(argv, *, processes=1):
+    """Launch the notebook's auxiliary training stage using its configured paths."""
+    if processes == 1:
+        return main(argv)
+    subprocess.run([sys.executable, "-m", "torch.distributed.run", "--standalone",
+                    "--nproc-per-node", str(processes), "-m", "pipeline.train_proposals", *argv],
+                   cwd=PROJECT_ROOT, check=True)
 
 
 if __name__ == "__main__":
