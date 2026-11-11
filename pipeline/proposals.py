@@ -8,7 +8,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-from pycocotools import mask as coco_mask
 from tqdm.auto import tqdm
 
 from pipeline.data import TRAIN_IMAGES, fraction_subset, load_coco, load_gray
@@ -18,7 +17,7 @@ from pipeline.proposal_detector import CenterDetector
 from pipeline.proposal_inference import proposal_inputs
 from pipeline.proposal_metrics import BANDS, areas_of, band_counts, describe, overlaps
 from pipeline.proposal_scorers import Agreement, MidVerifier, assign_peak, features, predict, score
-from pipeline.submission import mask_to_counts
+from pipeline.submission import disjoint_rles
 
 
 @dataclass
@@ -81,12 +80,15 @@ def predict_rles(model, image, device, state):
     anchors = Anchors(bank.areas, info.containment, info.sources, bank.baseline)
     rule = dict(extra=True, add=.15, drop=.06, swap_floor=.20, margin=.035)
     keep = edit_anchors(anchors, quality, rule)
-    return [bank.rles[index] for index in np.flatnonzero(keep)]
+    selected = np.flatnonzero(keep)
+    # The verifier is trained on mid-size proposals. Give protected incumbents first claim.
+    priority = np.lexsort((-quality[selected], ~anchors.protected[selected]))
+    return disjoint_rles([bank.rles[index] for index in selected], priority)
 
 
 def predict_proposal_counts(model, paths, device, state):
     return {
-        path.stem: [mask_to_counts(coco_mask.decode(rle))
+        path.stem: [rle["counts"].decode("ascii")
                     for rle in predict_rles(model, load_gray(path), device, state)]
         for path in tqdm(paths, desc="learned proposals")
     }

@@ -38,6 +38,26 @@ def counts_to_mask(counts: str, size: int = IMAGE_SIZE) -> np.ndarray:
     return mask_utils.decode(counts_to_rle(counts, size)).astype(bool)
 
 
+def disjoint_rles(rles: list[dict], priority: Iterable[int]) -> list[dict]:
+    """Assign shared pixels in priority order, returning nonempty RLEs in input order."""
+    if not rles:
+        return []
+    claimed = np.zeros(rles[0]["size"], dtype=bool, order="F")
+    kept = {}
+    for index in priority:
+        rle = rles[index]
+        mask = mask_utils.decode(rle).astype(bool)
+        overlaps = (mask & claimed).any()
+        mask &= ~claimed
+        if not mask.any():
+            continue
+        if overlaps:
+            rle = mask_utils.encode(np.asfortranarray(mask, dtype=np.uint8))
+        claimed |= mask
+        kept[index] = rle
+    return [kept[index] for index in sorted(kept)]
+
+
 def write_submission(predictions: dict[str, Iterable[str]], path: str | Path) -> int:
     """Write ``{image_stem: [counts, ...]}``; images without filaments add no rows. Returns row count."""
     rows = 0
@@ -58,6 +78,7 @@ def validate_submission(path: str | Path, expected_stems: Iterable[str] | None =
         raise ValueError(f"header must be exactly {HEADER!r}")
     expected = set(expected_stems) if expected_stems is not None else None
     seen_ids, per_image = set(), {}
+    unions = {}
     for line_no, line in enumerate(lines[1:], start=2):
         parts = line.split(",")
         if len(parts) != 2:
@@ -77,6 +98,13 @@ def validate_submission(path: str | Path, expected_stems: Iterable[str] | None =
             raise ValueError(f"line {line_no}: empty mask")
         if mask_to_counts(mask) != counts:
             raise ValueError(f"line {line_no}: RLE does not round-trip")
+        rle = counts_to_rle(counts)
+        if stem in unions:
+            same_image = [unions[stem], rle]
+            if mask_utils.area(mask_utils.merge(same_image, intersect=True)):
+                raise ValueError(f"line {line_no}: overlapping masks for image {stem!r} at {filament_id!r}")
+            rle = mask_utils.merge(same_image)
+        unions[stem] = rle
         seen_ids.add(filament_id)
         per_image[stem] = per_image.get(stem, 0) + 1
     counts_per_image = list(per_image.values()) or [0]
