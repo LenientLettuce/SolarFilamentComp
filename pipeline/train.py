@@ -123,8 +123,7 @@ def save_checkpoint(path, model, epoch, base_ch, val_iou=None, extra=None):
     if isinstance(m, UNet3Plus):
         architecture = {"model_type": "unet3plus", "cat_channels": m.cat_channels,
                         "deep_supervision": m.deep_supervision, "levels": m.levels,
-                        "batch_norm_backend": m.batch_norm_backend, "fusion_order": m.fusion_order,
-                        "encoder_channels": m.encoder_channels}
+                        "batch_norm_backend": m.batch_norm_backend, "fusion_order": m.fusion_order}
     torch.save({
         "model_state_dict": m.state_dict(),
         "in_channels": 1,
@@ -362,8 +361,6 @@ def parse_args(argv=None):
     p.add_argument("--cat-ch", type=int, default=4, help="UNet3Plus channels per full-scale path")
     p.add_argument("--levels", type=int, choices=range(2, 6), default=5,
                    help="UNet3Plus encoder levels; 5 matches the comparison notebook")
-    p.add_argument("--encoder-channels", type=int, nargs="+",
-                   help="UNet3Plus widths, one per level starting at --base-ch; defaults to doubling")
     p.add_argument("--deep-supervision", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--fusion-order", choices=("project_first", "resize_first"), default="project_first",
                    help="UNet3Plus projects before upsampling by default; resize_first restores the original decoder")
@@ -406,16 +403,9 @@ def parse_args(argv=None):
     p.add_argument("--max-batches", type=int, help="cap batches per epoch (smoke tests)")
     p.add_argument("--num-workers", type=int, default=0, help="DataLoader workers per training process")
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--loader-seed", type=int,
-                   help="seed shuffle and augmentation independently of model initialization")
     p.add_argument("--data-fraction", type=data_fraction, default=1.0,
                    help="fraction of train/validation files to use, from 0 (skip) to 1 (all)")
     args = p.parse_args(argv)
-    if args.encoder_channels is not None and (
-        args.model != "unet3plus" or len(args.encoder_channels) != args.levels
-        or args.encoder_channels[0] != args.base_ch or min(args.encoder_channels) < 1
-    ):
-        p.error("--encoder-channels requires UNet3Plus and one positive width per level, starting at --base-ch")
     if args.bce_targets is None:
         args.bce_targets = DISPUTED_BCE_TARGETS if args.loss == "bce_soft_iou" else "binary"
     if args.bce_targets == DISPUTED_BCE_TARGETS and args.loss != "bce_soft_iou":
@@ -424,9 +414,6 @@ def parse_args(argv=None):
         p.error("--neg-ratio must be finite and nonnegative")
     if args.out_dir is None:
         run_name = f'unet3plus4_cat4_levels5_ds_tiles256_{args.annotation_policy}_bn_{args.batch_norm_backend}_{args.fusion_order}_{args.loss}_{args.lr_schedule}'
-        if args.encoder_channels is not None:
-            widths = 'x'.join(map(str, args.encoder_channels))
-            run_name = f'unet3plus{widths}_cat{args.cat_ch}_{args.annotation_policy}_{args.loss}_{args.lr_schedule}'
         if args.neg_ratio:
             run_name += f'_diskneg{args.neg_ratio}'
         if args.bce_targets != "binary":
@@ -592,8 +579,7 @@ def train_run(args, device, rank=0, world=1):
             print(f"Shared BCE targets for {sum(tile in bce_targets for tile in train_ids)} fitting tiles", flush=True)
     else:
         dataset = CachedFilamentTileDataset(cache_path, train_ids, transform=flip_rotate)
-    loader_seed = args.loader_seed if args.loader_seed is not None else args.seed
-    sampler = (DistributedSampler(dataset, num_replicas=world, rank=rank, seed=loader_seed, drop_last=False)
+    sampler = (DistributedSampler(dataset, num_replicas=world, rank=rank, seed=args.seed, drop_last=False)
                if distributed else None)
     train_loader = DataLoader(dataset, shuffle=sampler is None, sampler=sampler, **loader_kwargs)
     # Rank zero evaluates the exact full validation selection with the original
@@ -606,8 +592,7 @@ def train_run(args, device, rank=0, world=1):
                 if args.max_training_minutes is not None else None)
     raw_model = build_model(args.model, base_ch=args.base_ch, cat_channels=args.cat_ch,
                             deep_supervision=args.deep_supervision, levels=args.levels,
-                            batch_norm_backend=args.batch_norm_backend, fusion_order=args.fusion_order,
-                            encoder_channels=args.encoder_channels).to(device)
+                            batch_norm_backend=args.batch_norm_backend, fusion_order=args.fusion_order).to(device)
     raw_model = raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.Adam(raw_model.parameters(), lr=args.lr,
                                  **({"fused": True} if args.fused_adam else {}))
@@ -630,8 +615,8 @@ def train_run(args, device, rank=0, world=1):
             model, device_ids=[device.index] if device.type == "cuda" else None)
     if args.compile:
         model = torch.compile(model, mode=args.compile_mode)
-    if args.loader_seed is not None or distributed:
-        torch.manual_seed(loader_seed + rank)
+    if distributed:
+        torch.manual_seed(args.seed + rank)  # independent augmentation streams, shared initial weights
     if not compiled_loss and not distributed and device.type == "cuda" and torch.cuda.device_count() > 1:
         model = nn.DataParallel(model)
     if rank == 0:
@@ -656,7 +641,7 @@ def train_run(args, device, rank=0, world=1):
             "split": split, "neg_ratio": args.neg_ratio, "cache_path": str(cache_path),
             "negative_tile_policy": NEGATIVE_TILE_POLICY if args.neg_ratio else None,
             "mask_rasterizer": RASTERIZER,
-            "data_fraction": args.data_fraction, "seed": args.seed, "loader_seed": args.loader_seed,
+            "data_fraction": args.data_fraction, "seed": args.seed,
             "compiled": args.compile, "compile_mode": args.compile_mode if args.compile else None,
             "compiled_loss": compiled_loss, "batch_norm_backend": args.batch_norm_backend,
             "deadline_check_steps": args.deadline_check_steps,
