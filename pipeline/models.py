@@ -159,14 +159,14 @@ class FullScaleFusion(nn.Module):
 
 
 class UNet3Plus(nn.Module):
-    """Reference five-scale model; fewer levels support inexpensive smoke checks.
+    """Full-scale decoder with configurable encoder levels and widths.
 
     Training returns primary + auxiliary full-resolution logits when supervised;
     eval always returns primary logits, preserving the pipeline inference API.
     """
 
     def __init__(self, base_channels=16, cat_channels=16, deep_supervision=True, levels=5,
-                 batch_norm_backend="native", fusion_order="project_first"):
+                 batch_norm_backend="native", fusion_order="project_first", *, encoder_channels=None):
         super().__init__()
         if base_channels < 1 or cat_channels < 1 or not 2 <= levels <= 5:
             raise ValueError("Positive base/cat channels and 2 to 5 levels are required.")
@@ -178,14 +178,21 @@ class UNet3Plus(nn.Module):
         if fusion_order not in ("project_first", "resize_first"):
             raise ValueError(f"Unknown fusion order: {fusion_order}")
         self.fusion_order = fusion_order
-        widths = [base_channels * 2**i for i in range(levels)]
-        self.encoders = nn.ModuleList([ConvBlock(ci, co, batch_norm_backend) for ci, co in zip([1] + widths[:-1], widths)])
+        widths = tuple(base_channels * 2**i for i in range(levels)) if encoder_channels is None else tuple(encoder_channels)
+        if len(widths) != levels or any(type(width) is not int or width < 1 for width in widths):
+            raise ValueError("Provide one positive integer encoder width per UNet3Plus level.")
+        if widths[0] != base_channels:
+            raise ValueError("The first encoder width must equal base_channels.")
+        self.encoder_channels = widths
+        self.encoders = nn.ModuleList(
+            ConvBlock(ci, co, batch_norm_backend) for ci, co in zip((1, *widths[:-1]), widths)
+        )
         self.pool = nn.MaxPool2d(2)
         decoder_width = levels * cat_channels
         self.decoders = nn.ModuleDict()
         for level in range(levels - 2, -1, -1):
             # Ordered paths: shallower encoders, deeper decoders, then bottleneck.
-            channels = widths[:level + 1] + [decoder_width] * (levels - 2 - level) + [widths[-1]]
+            channels = widths[:level + 1] + (decoder_width,) * (levels - 2 - level) + (widths[-1],)
             assert len(channels) == levels
             self.decoders[str(level)] = FullScaleFusion(channels, cat_channels, batch_norm_backend, fusion_order)
         self.output = nn.Conv2d(decoder_width, 1, 3, padding=1)
@@ -277,13 +284,14 @@ class BCESoftIoULoss(nn.Module):
     preserve stability under AMP, including empty targets.
     """
 
-    def forward(self, outputs, targets):
+    def forward(self, outputs, targets, bce_targets=None):
         heads = outputs if isinstance(outputs, (tuple, list)) else (outputs,)
         targets = targets.float()
+        bce_targets = targets if bce_targets is None else bce_targets.float()
         losses = []
         for logits in heads:
             logits = logits.float()
-            bce = F.binary_cross_entropy_with_logits(logits, targets, reduction="none").mean((1, 2, 3))
+            bce = F.binary_cross_entropy_with_logits(logits, bce_targets, reduction="none").mean((1, 2, 3))
             probabilities = logits.sigmoid()
             intersection = (probabilities * targets).sum((1, 2, 3))
             union = probabilities.sum((1, 2, 3)) + targets.sum((1, 2, 3)) - intersection
@@ -293,7 +301,7 @@ class BCESoftIoULoss(nn.Module):
 
 
 class ModelWithLoss(nn.Module):
-    """Capture forward and the unchanged loss in one compiled training region.
+    """Capture forward and loss in one compiled training region.
 
     Only the scalar objective and detached primary logits escape the region;
     auxiliary heads still contribute all their gradients through the objective.
@@ -305,16 +313,19 @@ class ModelWithLoss(nn.Module):
         self.model = model
         self.criterion = criterion
 
-    def forward(self, images, targets):
+    def forward(self, images, targets, *loss_targets):
         outputs = self.model(images)
-        loss = self.criterion(outputs, targets)
+        loss = self.criterion(outputs, targets, *loss_targets)
         primary = outputs[0] if isinstance(outputs, (tuple, list)) else outputs
         return loss, primary.detach()
 
 
 def build_model(model_type="unet3plus", *, base_ch=4, cat_channels=4, deep_supervision=True, levels=5,
-                in_channels=1, out_channels=1, batch_norm_backend="native", fusion_order="project_first"):
+                in_channels=1, out_channels=1, batch_norm_backend="native", fusion_order="project_first",
+                encoder_channels=None):
     if model_type == "unet":
+        if encoder_channels is not None:
+            raise ValueError("Custom encoder widths require UNet3Plus.")
         return UNet(in_channels=in_channels, out_channels=out_channels, base_ch=base_ch,
                     batch_norm_backend=batch_norm_backend)
     if model_type == "unet3plus":
@@ -322,7 +333,7 @@ def build_model(model_type="unet3plus", *, base_ch=4, cat_channels=4, deep_super
             raise ValueError("The reference UNet3Plus uses one input and output channel.")
         return UNet3Plus(base_channels=base_ch, cat_channels=cat_channels,
                          deep_supervision=deep_supervision, levels=levels, batch_norm_backend=batch_norm_backend,
-                         fusion_order=fusion_order)
+                         fusion_order=fusion_order, encoder_channels=encoder_channels)
     raise ValueError(f"Unknown model_type: {model_type}")
 
 
@@ -339,6 +350,7 @@ def load_checkpoint(path, device="cpu") -> tuple[nn.Module, dict]:
         levels=checkpoint.get("levels", 5),
         batch_norm_backend=checkpoint.get("batch_norm_backend", "cudnn"),
         fusion_order=checkpoint.get("fusion_order", "resize_first"),
+        encoder_channels=checkpoint.get("encoder_channels"),
     ).to(device)
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     return model.eval(), checkpoint

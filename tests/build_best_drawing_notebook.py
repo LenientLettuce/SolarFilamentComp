@@ -9,7 +9,7 @@ import nbformat as nbf
 ROOT=Path(__file__).resolve().parents[1]
 TARGET=Path(__file__).with_name('Filament_Best_Drawing_Training.ipynb')
 PIPELINE_FILES=['__init__.py','data.py','models.py','train.py','cache.py','crops.py',
-                'annotation_policy.py','metrics.py','components.py','predict.py',
+                'annotation_policy.py','bce_targets.py','metrics.py','components.py','predict.py',
                 'evaluate.py','report.py','submission.py','inference_settings.py','bridge_postprocessing.py']
 
 CONFIG=r'''

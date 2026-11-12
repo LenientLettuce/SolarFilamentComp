@@ -2,13 +2,18 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
+from PIL import Image
+from pycocotools import mask as coco_mask
 from torch.utils.data import DataLoader, TensorDataset
 
+from pipeline.bce_targets import DISPUTED_BCE_TARGETS, DisputedBCETileDataset, build_bce_cache, load_bce_targets
+from pipeline.cache import CachedFilamentTileDataset, _sample_rows, build_cache, default_cache_path
 from pipeline.models import BCESoftIoULoss, ModelWithLoss
-from pipeline.train import deadline_stop_ready, make_lr_scheduler, parse_args, run_epoch
+from pipeline.train import deadline_stop_ready, flip_rotate, make_lr_scheduler, parse_args, run_epoch
 
 
 def test_weighted_per_tile_multi_head_loss_and_gradients():
@@ -33,6 +38,85 @@ def test_weighted_per_tile_multi_head_loss_and_gradients():
     for a, b in zip(actual_grads, expected_grads):
         torch.testing.assert_close(a, b)
         assert torch.isfinite(a).all() and a.abs().sum() > 0
+
+
+def test_shared_bce_cache_and_augmentation(tmp_path):
+    # The other drawing's nearest foreground at x=16 lies outside the x=0 tile.
+    first = np.zeros((32, 32), dtype=np.uint8)
+    second = first.copy()
+    first[4, 13] = first[7, 3] = first[10, 10] = 1
+    second[4, 16] = second[10, 10] = 1
+    files = {"pair.jpg": (first, second), "one.jpg": (first,),
+             "three.jpg": (first, second, first), "val.jpg": (first, second)}
+    coco = {"images": [], "annotations": []}
+    for filename, masks in files.items():
+        Image.fromarray(np.arange(1024, dtype=np.uint8).reshape(32, 32)).save(tmp_path / filename)
+        for index, mask in enumerate(masks):
+            drawing = f"{filename}:{index}"
+            coco["images"].append(dict(id=drawing, file_name=filename, width=32, height=32))
+            rle = coco_mask.encode(np.asfortranarray(mask))
+            rle["counts"] = rle["counts"].decode("ascii")
+            coco["annotations"].append(dict(id=drawing, image_id=drawing, segmentation=rle))
+    annotation_path = tmp_path / "prepared.json"
+    annotation_path.write_text(json.dumps(coco))
+    fitting = list(files)[:-1]
+    drawing_ids = [row["id"] for row in coco["images"]]
+    fit_ids = [row["id"] for row in coco["images"] if row["file_name"] in fitting]
+    hard_path = default_cache_path(tmp_path, annotation_path, 16, dense_image_ids=fit_ids)
+    build_cache(annotation_path, tmp_path, hard_path, tile_size=16, dense_image_ids=fit_ids)
+    sidecar = build_bce_cache(hard_path, annotation_path, fitting)
+    assert build_bce_cache(hard_path, annotation_path, fitting) == sidecar
+    soft = load_bce_targets(sidecar)
+    rows = list(_sample_rows(hard_path, drawing_ids, "sample_id, source_image_id, x, y, has_filament", ""))
+    assert set(soft) == {key for key, drawing, _, _, positive in rows
+                         if drawing.startswith("pair.jpg:") and positive}
+    samples = [row[0] for row in rows if row[1].startswith("pair.jpg:") and row[2:4] == (0, 0)]
+    hard_ds = CachedFilamentTileDataset(hard_path, samples)
+    soft_ds = DisputedBCETileDataset(hard_path, samples, soft)
+    augmented_ds = DisputedBCETileDataset(hard_path, samples, soft, transform=flip_rotate)
+    try:
+        image, hard, bce = soft_ds[0]
+        torch.testing.assert_close(bce, soft_ds[1][2], rtol=0, atol=0)
+        assert hard[0, 4, 13] == 1 and soft_ds[1][1][0, 4, 13] == 0
+        assert bce[0, 4, 13] == 0.47 and bce[0, 7, 3] == 0.26
+        assert bce[0, 10, 10] == 1 and bce[0, 0, 0] == 0
+        torch.manual_seed(5)
+        augmented_image, augmented_hard, augmented_bce = augmented_ds[0]
+        torch.manual_seed(5)
+        expected_image, expected_hard = flip_rotate(*hard_ds[0])
+        assert torch.equal(augmented_image, expected_image)
+        assert torch.equal(augmented_hard, expected_hard)
+        assert torch.equal(augmented_bce.unique(), bce.unique())
+    finally:
+        for dataset in (hard_ds, soft_ds, augmented_ds):
+            dataset.close()
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_training_epoch_routes_soft_targets_to_bce_only(wrapped):
+    model = torch.nn.Conv2d(1, 1, 1)
+    torch.nn.init.constant_(model.weight, 0.5)
+    torch.nn.init.constant_(model.bias, 0.5)
+    criterion = BCESoftIoULoss()
+    images = torch.ones(1, 1, 2, 2)
+    hard = torch.tensor([[[[1., 0.], [1., 0.]]]])
+    soft = torch.tensor([[[[0.47, 0.26], [1., 0.]]]])
+    with torch.no_grad():
+        logits = model(images)
+        binary = criterion(logits, hard)
+        torch.testing.assert_close(criterion(logits, hard, hard), binary, rtol=0, atol=0)
+        delta = .2 * (F.binary_cross_entropy_with_logits(logits, soft)
+                      - F.binary_cross_entropy_with_logits(logits, hard))
+    execution = ModelWithLoss(model, criterion) if wrapped else model
+    optimizer = torch.optim.SGD(model.parameters(), lr=0)
+    metrics = run_epoch(execution, DataLoader(TensorDataset(images, hard, soft)), criterion,
+                        torch.device("cpu"), optimizer, torch.amp.GradScaler("cpu", enabled=False),
+                        progress=False, return_metrics=True, model_with_loss=wrapped)
+    assert metrics["loss"] == pytest.approx(float(binary + delta))
+    assert metrics["iou"] == pytest.approx(0.5)
+    assert metrics["optimizer_steps"] == 1
+    assert parse_args([]).bce_targets == DISPUTED_BCE_TARGETS
+    assert parse_args(["--loss", "bce_dice"]).bce_targets == "binary"
 
 
 def test_clr_bounds_and_fixed_adam_momentum():
@@ -90,7 +174,7 @@ def test_notebook_code_compiles_and_forwards_new_options():
     for cell in book['cells']:
         if cell['cell_type'] == 'code': compile(''.join(cell['source']), '<Pipeline>', 'exec')
     source = ''.join(''.join(c['source']) for c in book['cells'])
-    for option in ['--loss', '--lr-schedule', '--clr-min-lr', '--clr-max-lr', '--clr-half-cycle-epochs']:
+    for option in ['--loss', '--bce-targets', '--lr-schedule', '--clr-min-lr', '--clr-max-lr', '--clr-half-cycle-epochs']:
         assert option in source
 
 

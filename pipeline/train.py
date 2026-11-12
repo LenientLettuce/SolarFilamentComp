@@ -44,6 +44,13 @@ from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from tqdm.auto import tqdm
 
+from pipeline.bce_targets import (
+    DISPUTED_BCE_TARGETS,
+    DisputedBCETileDataset,
+    bce_cache_path,
+    build_bce_cache,
+    load_bce_targets,
+)
 from pipeline.cache import (
     NEGATIVE_TILE_POLICY,
     RASTERIZER,
@@ -89,12 +96,13 @@ def tile_sample_ids(cache_path, image_ids, neg_ratio, rng, max_tiles=None, *, co
     return chosen[:max_tiles] if max_tiles is not None else chosen
 
 
-def flip_rotate(image, mask):
-    """Same random flip + rot90 for image and mask. torch RNG is reseeded per DataLoader worker."""
+def flip_rotate(image, mask, *extra_masks):
+    """Apply one sampled flip and rotation to the image and every target."""
     k = int(torch.randint(0, 4, ()))
+    tensors = (image, mask, *extra_masks)
     if torch.rand(()) < 0.5:
-        image, mask = image.flip(-1), mask.flip(-1)
-    return torch.rot90(image, k, (1, 2)), torch.rot90(mask, k, (1, 2))
+        tensors = tuple(tensor.flip(-1) for tensor in tensors)
+    return tuple(torch.rot90(tensor, k, (1, 2)) for tensor in tensors)
 
 
 def save_checkpoint(path, model, epoch, base_ch, val_iou=None, extra=None):
@@ -115,7 +123,8 @@ def save_checkpoint(path, model, epoch, base_ch, val_iou=None, extra=None):
     if isinstance(m, UNet3Plus):
         architecture = {"model_type": "unet3plus", "cat_channels": m.cat_channels,
                         "deep_supervision": m.deep_supervision, "levels": m.levels,
-                        "batch_norm_backend": m.batch_norm_backend, "fusion_order": m.fusion_order}
+                        "batch_norm_backend": m.batch_norm_backend, "fusion_order": m.fusion_order,
+                        "encoder_channels": m.encoder_channels}
     torch.save({
         "model_state_dict": m.state_dict(),
         "in_channels": 1,
@@ -223,7 +232,7 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
     record = torch.profiler.record_function if profiling else lambda name: nullcontext()
     with torch.set_grad_enabled(training), profiler as prof:
         bar = tqdm(loader, total=n_batches, desc=desc, mininterval=progress_interval, disable=not progress)
-        for batch_idx, (imgs, masks) in enumerate(bar, 1):
+        for batch_idx, (imgs, masks, *loss_targets) in enumerate(bar, 1):
             if batch_idx > n_batches:
                 break
             cycle_boundary = (lr_scheduler is not None and lr_scheduler.last_epoch > 0
@@ -253,16 +262,17 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
                 optimizer.zero_grad(set_to_none=True)
             imgs = imgs.to(device, non_blocking=True).contiguous(memory_format=torch.channels_last)
             masks = masks.to(device, non_blocking=True)
+            loss_targets = tuple(target.to(device, non_blocking=True) for target in loss_targets)
             if hasattr(model, "_orig_mod") and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
                 torch.compiler.cudagraph_mark_step_begin()
             outputs = None
             with record("pipeline/forward_loss"), torch.autocast(
                     device_type=device.type, dtype=torch.float16, enabled=use_amp):
                 if model_with_loss:
-                    loss, logits = model(imgs, masks)
+                    loss, logits = model(imgs, masks, *loss_targets)
                 else:
                     outputs = model(imgs)
-                    loss = criterion(outputs, masks)
+                    loss = criterion(outputs, masks, *loss_targets)
                     logits = outputs[0] if isinstance(outputs, (tuple, list)) else outputs
             with record("pipeline/backward_step"):
                 if training:
@@ -297,7 +307,7 @@ def run_epoch(model, loader, criterion, device, optimizer=None, scaler=None, max
             # Do not keep the previous graph's outputs alive while the next
             # forward executes. In CUDA Graph Trees these references also
             # constrain which private-pool storage can be safely reused.
-            del outputs, logits, loss, imgs, masks
+            del outputs, logits, loss, imgs, masks, loss_targets
             del tp, fp, fn, tn, union, iou
             if profiling:
                 prof.step()
@@ -352,6 +362,8 @@ def parse_args(argv=None):
     p.add_argument("--cat-ch", type=int, default=4, help="UNet3Plus channels per full-scale path")
     p.add_argument("--levels", type=int, choices=range(2, 6), default=5,
                    help="UNet3Plus encoder levels; 5 matches the comparison notebook")
+    p.add_argument("--encoder-channels", type=int, nargs="+",
+                   help="UNet3Plus widths, one per level starting at --base-ch; defaults to doubling")
     p.add_argument("--deep-supervision", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--fusion-order", choices=("project_first", "resize_first"), default="project_first",
                    help="UNet3Plus projects before upsampling by default; resize_first restores the original decoder")
@@ -359,6 +371,9 @@ def parse_args(argv=None):
                    help="native CUDA BatchNorm by default; cudnn restores ordinary PyTorch dispatch")
     p.add_argument("--loss", choices=("bce_soft_iou", "bce_dice"), default="bce_soft_iou",
                    help="0.2 BCE + 0.8 per-tile Soft IoU (smooth=0.5), or the model's baseline BCE/Dice")
+    p.add_argument("--bce-targets", choices=("binary", DISPUTED_BCE_TARGETS),
+                   help="BCE targets for fitting; default uses shared soft targets for bce_soft_iou "
+                        "and binary targets for bce_dice")
     p.add_argument("--lr", type=float, default=1e-4, help="learning rate for the constant schedule")
     p.add_argument("--lr-schedule", choices=("cyclic", "constant"), default="cyclic")
     p.add_argument("--clr-min-lr", type=float, default=1e-4)
@@ -368,7 +383,7 @@ def parse_args(argv=None):
     p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False,
                    help="compile the model for training; compilation is reused across epochs")
     p.add_argument("--compile-loss", action=argparse.BooleanOptionalAction, default=True,
-                   help="with --compile, include the unchanged loss in the compiled region; "
+                   help="with --compile, include the loss in the compiled region; "
                         "--no-compile-loss restores model-only compilation")
     p.add_argument("--compile-mode", choices=("default", "reduce-overhead", "max-autotune",
                                              "max-autotune-no-cudagraphs"), default="default",
@@ -391,15 +406,31 @@ def parse_args(argv=None):
     p.add_argument("--max-batches", type=int, help="cap batches per epoch (smoke tests)")
     p.add_argument("--num-workers", type=int, default=0, help="DataLoader workers per training process")
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--loader-seed", type=int,
+                   help="seed shuffle and augmentation independently of model initialization")
     p.add_argument("--data-fraction", type=data_fraction, default=1.0,
                    help="fraction of train/validation files to use, from 0 (skip) to 1 (all)")
     args = p.parse_args(argv)
+    if args.encoder_channels is not None and (
+        args.model != "unet3plus" or len(args.encoder_channels) != args.levels
+        or args.encoder_channels[0] != args.base_ch or min(args.encoder_channels) < 1
+    ):
+        p.error("--encoder-channels requires UNet3Plus and one positive width per level, starting at --base-ch")
+    if args.bce_targets is None:
+        args.bce_targets = DISPUTED_BCE_TARGETS if args.loss == "bce_soft_iou" else "binary"
+    if args.bce_targets == DISPUTED_BCE_TARGETS and args.loss != "bce_soft_iou":
+        p.error(f"--bce-targets {DISPUTED_BCE_TARGETS} requires --loss bce_soft_iou")
     if not math.isfinite(args.neg_ratio) or args.neg_ratio < 0:
         p.error("--neg-ratio must be finite and nonnegative")
     if args.out_dir is None:
         run_name = f'unet3plus4_cat4_levels5_ds_tiles256_{args.annotation_policy}_bn_{args.batch_norm_backend}_{args.fusion_order}_{args.loss}_{args.lr_schedule}'
+        if args.encoder_channels is not None:
+            widths = 'x'.join(map(str, args.encoder_channels))
+            run_name = f'unet3plus{widths}_cat{args.cat_ch}_{args.annotation_policy}_{args.loss}_{args.lr_schedule}'
         if args.neg_ratio:
             run_name += f'_diskneg{args.neg_ratio}'
+        if args.bce_targets != "binary":
+            run_name += f'_{args.bce_targets}'
         args.out_dir = OUTPUT_ROOT / 'runs' / (run_name + '_val_iou')
     return args
 
@@ -533,10 +564,13 @@ def train_run(args, device, rank=0, world=1):
             ANNOTATION_PATH, split['train'], args.cache_dir, args.annotation_policy)
     cache_path = default_cache_path(args.cache_dir, training_annotation_path, TILE_SIZE,
                                     dense_image_ids=train_image_ids)
+    soft_bce = args.bce_targets == DISPUTED_BCE_TARGETS
     if rank == 0:
         print(json.dumps(build_cache(training_annotation_path, TRAIN_IMAGES, cache_path, tile_size=TILE_SIZE,
                                      source_image_ids=train_image_ids + val_image_ids,
                                      dense_image_ids=train_image_ids)), flush=True)
+        if soft_bce:
+            build_bce_cache(cache_path, training_annotation_path, split["train"])
     if distributed:
         dist.barrier()
 
@@ -551,8 +585,15 @@ def train_run(args, device, rank=0, world=1):
 
     loader_kwargs = dict(batch_size=args.batch_size // world, num_workers=args.num_workers,
                          pin_memory=device.type == "cuda", persistent_workers=args.num_workers > 0)
-    dataset = CachedFilamentTileDataset(cache_path, train_ids, transform=flip_rotate)
-    sampler = (DistributedSampler(dataset, num_replicas=world, rank=rank, seed=args.seed, drop_last=False)
+    if soft_bce:
+        bce_targets = load_bce_targets(bce_cache_path(cache_path))
+        dataset = DisputedBCETileDataset(cache_path, train_ids, bce_targets, transform=flip_rotate)
+        if rank == 0:
+            print(f"Shared BCE targets for {sum(tile in bce_targets for tile in train_ids)} fitting tiles", flush=True)
+    else:
+        dataset = CachedFilamentTileDataset(cache_path, train_ids, transform=flip_rotate)
+    loader_seed = args.loader_seed if args.loader_seed is not None else args.seed
+    sampler = (DistributedSampler(dataset, num_replicas=world, rank=rank, seed=loader_seed, drop_last=False)
                if distributed else None)
     train_loader = DataLoader(dataset, shuffle=sampler is None, sampler=sampler, **loader_kwargs)
     # Rank zero evaluates the exact full validation selection with the original
@@ -565,7 +606,8 @@ def train_run(args, device, rank=0, world=1):
                 if args.max_training_minutes is not None else None)
     raw_model = build_model(args.model, base_ch=args.base_ch, cat_channels=args.cat_ch,
                             deep_supervision=args.deep_supervision, levels=args.levels,
-                            batch_norm_backend=args.batch_norm_backend, fusion_order=args.fusion_order).to(device)
+                            batch_norm_backend=args.batch_norm_backend, fusion_order=args.fusion_order,
+                            encoder_channels=args.encoder_channels).to(device)
     raw_model = raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.Adam(raw_model.parameters(), lr=args.lr,
                                  **({"fused": True} if args.fused_adam else {}))
@@ -588,8 +630,8 @@ def train_run(args, device, rank=0, world=1):
             model, device_ids=[device.index] if device.type == "cuda" else None)
     if args.compile:
         model = torch.compile(model, mode=args.compile_mode)
-    if distributed:
-        torch.manual_seed(args.seed + rank)  # independent augmentation streams, shared initial weights
+    if args.loader_seed is not None or distributed:
+        torch.manual_seed(loader_seed + rank)
     if not compiled_loss and not distributed and device.type == "cuda" and torch.cuda.device_count() > 1:
         model = nn.DataParallel(model)
     if rank == 0:
@@ -603,6 +645,7 @@ def train_run(args, device, rank=0, world=1):
     scaler = torch.amp.GradScaler(device.type, enabled=device.type == "cuda")
 
     meta = {"annotation_policy": args.annotation_policy, "annotation_policy_metadata": policy_summary,
+            "bce_targets": args.bce_targets,
             "training_crops": CROP_POLICY,
             "loss": ("bce_soft_iou" if args.loss == "bce_soft_iou" else
                      "per_tile_bce_dice_smooth1_mean_heads" if args.model == "unet3plus" else "legacy_bce_dice"),
@@ -613,7 +656,7 @@ def train_run(args, device, rank=0, world=1):
             "split": split, "neg_ratio": args.neg_ratio, "cache_path": str(cache_path),
             "negative_tile_policy": NEGATIVE_TILE_POLICY if args.neg_ratio else None,
             "mask_rasterizer": RASTERIZER,
-            "data_fraction": args.data_fraction, "seed": args.seed,
+            "data_fraction": args.data_fraction, "seed": args.seed, "loader_seed": args.loader_seed,
             "compiled": args.compile, "compile_mode": args.compile_mode if args.compile else None,
             "compiled_loss": compiled_loss, "batch_norm_backend": args.batch_norm_backend,
             "deadline_check_steps": args.deadline_check_steps,

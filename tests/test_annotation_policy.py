@@ -235,7 +235,10 @@ def test_notebook_wires_policy_packaging_run_names_and_checkpoint_guard():
     tree=ast.parse(setup)
     relevant=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ['pipeline_sources','discover_pipeline_code']]
     assert len(relevant)==2
-    assert all('annotation_policy.py' in ast.unparse(n) for n in relevant)
+    assert all('REQUIRED_PACKAGE_FILES' in ast.unparse(n) for n in relevant)
+    required = next(n for n in tree.body if isinstance(n, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == 'REQUIRED_PACKAGE_FILES' for t in n.targets))
+    assert {'annotation_policy.py', 'bce_targets.py'} <= set(ast.literal_eval(required.value))
     assert 'ANNOTATION_POLICY_VERSION if ANNOTATION_POLICY' in setup
     assert train.parse_args([]).annotation_policy=='ratio2'
     assert train.parse_args([]).out_dir!=train.parse_args(['--annotation-policy','none']).out_dir

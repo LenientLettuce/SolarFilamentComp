@@ -11,6 +11,16 @@ center scorers use the checkpoint's selected training images. The mask scorers
 use up to 47 of those images, selected by seed to fit the training budget.
 Proposal evaluation uses the checkpoint's held-out validation split.
 
+Segmenter training defaults to `disputed_bce_v1` with BCE + Soft IoU. After
+the annotation policy, positive tiles from two-drawing fitting images share a
+native-resolution BCE map. Agreement uses 1.00 or 0.00. Disputed foreground
+uses 0.47 within 3 Euclidean pixels of the other drawing's foreground and
+0.26 elsewhere. Each tile keeps its own binary mask for Soft IoU and training
+metrics. Negative tiles, other drawing counts, and validation use binary BCE.
+The shared BCE cache is stored separately from the hard-mask cache.
+To reproduce binary BCE, set `BCE_TARGETS = "binary"` in the notebook or pass
+`--bce-targets binary` to `python -m pipeline.train`.
+
 The proposal stage uses the notebook's `COMPILE_MODEL` and `USE_DDP` settings.
 On reruns it reuses a completed proposal bundle bound to the exact segmenter
 checkpoint. The report, proposal weights, and submission are in the run's
