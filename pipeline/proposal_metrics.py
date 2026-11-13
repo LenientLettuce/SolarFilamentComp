@@ -36,10 +36,10 @@ def verify_split(checkpoint, cohorts):
     return manifest
 
 
-def overlaps(bank, drawings):
-    nonempty = [drawing for drawing in drawings if drawing]
-    sizes = np.asarray([len(drawing) for drawing in nonempty], dtype=int)
-    masks = [rle for drawing in nonempty for rle in drawing]
+def overlaps(bank, drawings, *, include_empty=False):
+    used = drawings if include_empty else [drawing for drawing in drawings if drawing]
+    sizes = np.asarray([len(drawing) for drawing in used], dtype=int)
+    masks = [rle for drawing in used for rle in drawing]
     # pycocotools.area has a uint8 counter, so keep its batches below 256.
     areas = np.asarray([int(coco.area(rle)) for rle in masks], dtype=int)
     if not bank.rles or not masks:

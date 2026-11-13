@@ -3,10 +3,22 @@
 from math import ceil
 from time import perf_counter
 
+import numpy as np
 import torch
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data.distributed import DistributedSampler
+
+
+def orient_array(array, orientation):
+    mirror, turns = divmod(orientation, 4)
+    if mirror:
+        array = np.flip(array, axis=-1)
+    return np.rot90(array, turns, axes=(-2, -1))
+
+
+def four_orientations(rng, count):
+    return rng.random((count, 8)).argsort(axis=1)[:, :4]
 
 
 class ProposalTraining:

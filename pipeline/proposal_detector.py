@@ -12,7 +12,7 @@ import torch.distributed as dist
 
 from pipeline.data import TRAIN_IMAGES, load_coco, load_gray
 from pipeline.proposal_metrics import verify_split
-from pipeline.proposal_training import ProposalTraining
+from pipeline.proposal_training import ProposalTraining, four_orientations, orient_array
 
 
 SIDE = 1024
@@ -46,6 +46,7 @@ def point(annotation):
 
 def make_targets(annotations, min_area=380):
     target = np.zeros((3, CENTER_SIZE, CENTER_SIZE), np.float32)
+    dimensions = defaultdict(set)
     for annotation in annotations:
         if not min_area <= annotation["area"] <= 4500:
             continue
@@ -59,7 +60,9 @@ def make_targets(annotations, min_area=380):
         soft = np.exp(-((yy-y)**2+(xx-x)**2)/(2*sigma**2))
         patch = target[0, y0:y1, x0:x1]
         np.maximum(patch, soft, out=patch)
-        target[1:, y, x] = np.log1p((w, h))
+        dimensions[y, x].add((w, h))
+    for (y, x), sizes in dimensions.items():
+        target[1:, y, x] = np.log1p(np.median(sorted(sizes), axis=0))
     return target
 
 
@@ -118,7 +121,7 @@ def loss_for(center, size, target, world=1):
     return localization + .10*dimensions
 
 
-def data_for(checkpoint, cohorts, *, root, min_area=380, check_budget=None):
+def data_for(checkpoint, cohorts, *, root, min_area=380, check_budget=None, coco=None):
     names = sorted(checkpoint["split"]["train"])
     root.mkdir(exist_ok=True, parents=True)
     manifest = root / "training.json"
@@ -128,7 +131,7 @@ def data_for(checkpoint, cohorts, *, root, min_area=380, check_budget=None):
             raise ValueError("Proposal cache belongs to a different fitting split or area floor")
         return (np.load(root / "images.npy", mmap_mode="r"), np.load(root / "targets.npy", mmap_mode="r"))
     audit = verify_split(checkpoint, cohorts)
-    coco = load_coco()
+    coco = load_coco() if coco is None else coco
     image_name = {im["id"]: im["file_name"] for im in coco["images"]}
     by_frame = defaultdict(list)
     for ann in coco["annotations"]:
@@ -154,21 +157,19 @@ def data_for(checkpoint, cohorts, *, root, min_area=380, check_budget=None):
     return images, targets
 
 
-def sample(images, targets, indexes, rng, crop=512):
+def sample(images, targets, indexes, crop=512, *, coords, orientations):
     side = crop//STRIDE
     image_batch, target_batch = [], []
-    for idx in indexes:
-        y, x = rng.integers(0, CENTER_SIZE-side+1, size=2)
+    for index in indexes:
+        idx, slot = divmod(index, 4)
+        y, x = coords[idx]
         img = images[idx, :, 4*y:4*y+crop, 4*x:4*x+crop]
         tgt = targets[idx, :, y:y+side, x:x+side]
-        if rng.random() < .5:
-            img, tgt = img[:, :, ::-1], tgt[:, :, ::-1]
-        if rng.random() < .5:
-            img, tgt = img[:, ::-1], tgt[:, ::-1]
-        if rng.random() < .5:
-            img, tgt = img.transpose(0, 2, 1), tgt[[0, 2, 1]].transpose(0, 2, 1)
-        image_batch.append(img)
-        target_batch.append(tgt)
+        orientation = orientations[idx, slot]
+        if orientation % 2:
+            tgt = tgt[[0, 2, 1]]  # quarter turns exchange width and height
+        image_batch.append(orient_array(img, orientation))
+        target_batch.append(orient_array(tgt, orientation))
     return np.stack(image_batch), np.stack(target_batch)
 
 
@@ -191,11 +192,15 @@ def fit_detector(images, targets, epochs, device, wide=False, deadline=float("in
     scaler = torch.amp.GradScaler(device.type, enabled=device.type == "cuda")
     crop, batch_size = (640, 9) if wide else (512, 12)
     batch_size = runtime.batch_size(batch_size)
-    sampler = runtime.sampler(len(images), seed)
+    samples = 4 * len(images)
+    sampler = runtime.sampler(samples, seed)
     steps = completed = 0
     for epoch in range(epochs):
+        geometry_rng = np.random.default_rng(seed + epoch)
+        coords = geometry_rng.integers(0, CENTER_SIZE - crop // STRIDE + 1, size=(len(images), 2))
+        orientations = four_orientations(geometry_rng, len(images))
         if sampler is None:
-            order = rng.permutation(len(images))
+            order = rng.permutation(samples)
         else:
             sampler.set_epoch(epoch)
             order = np.asarray(list(sampler))
@@ -204,7 +209,7 @@ def fit_detector(images, targets, epochs, device, wide=False, deadline=float("in
         for indexes in batches:
             if runtime.expired(deadline, steps):
                 break
-            img, tgt = sample(images, targets, indexes, rng, crop=crop)
+            img, tgt = sample(images, targets, indexes, crop=crop, coords=coords, orientations=orientations)
             batch = torch.from_numpy(img).to(device=device, dtype=torch.float32,
                                              memory_format=torch.channels_last).div_(255)
             target = torch.from_numpy(tgt).to(device=device, dtype=torch.float32)

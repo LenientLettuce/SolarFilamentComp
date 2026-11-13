@@ -277,17 +277,28 @@ class BCESoftIoULoss(nn.Module):
     preserve stability under AMP, including empty targets.
     """
 
+    def __init__(self, shared_targets=False):
+        super().__init__()
+        self.shared_targets = shared_targets
+
     def forward(self, outputs, targets, bce_targets=None):
         heads = outputs if isinstance(outputs, (tuple, list)) else (outputs,)
         targets = targets.float()
         bce_targets = targets if bce_targets is None else bce_targets.float()
+        if self.shared_targets:
+            targets = bce_targets
         losses = []
         for logits in heads:
             logits = logits.float()
             bce = F.binary_cross_entropy_with_logits(logits, bce_targets, reduction="none").mean((1, 2, 3))
             probabilities = logits.sigmoid()
-            intersection = (probabilities * targets).sum((1, 2, 3))
-            union = probabilities.sum((1, 2, 3)) + targets.sum((1, 2, 3)) - intersection
+            if self.shared_targets:
+                # For fractional masks, min/max IoU is maximized at the shared target.
+                intersection = torch.minimum(probabilities, targets).sum((1, 2, 3))
+                union = torch.maximum(probabilities, targets).sum((1, 2, 3))
+            else:
+                intersection = (probabilities * targets).sum((1, 2, 3))
+                union = probabilities.sum((1, 2, 3)) + targets.sum((1, 2, 3)) - intersection
             soft_iou = (intersection + 0.5) / (union + 0.5)
             losses.append((0.2 * bce + 0.8 * (1 - soft_iou)).mean())
         return torch.stack(losses).mean()

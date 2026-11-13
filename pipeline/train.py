@@ -6,7 +6,7 @@ Differences from ``old/AnalyzeFilaments.ipynb``, each fixing a problem found in 
 * by default only tiles that contain a filament are used. ``--neg-ratio N`` adds
   up to N on-disk, annotation-free tiles per positive tile;
 * tiles come from the persistent cache (``pipeline/cache.py``), one sample per annotator drawing;
-* random flips and 90-degree rotations (the metric ignores chirality, so mirroring is safe).
+* four of eight square-tile orientations per epoch by default, using flips and 90-degree rotations.
 
 Training defaults to per-tile 0.2 BCE + 0.8 Soft IoU and triangular cyclical LR.
 Use --loss bce_dice --lr-schedule constant to reproduce baseline objectives. Optional model compilation
@@ -40,12 +40,13 @@ import pandas as pd
 import torch
 import torch.distributed as dist
 import torch.nn as nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 from torch.utils.data.distributed import DistributedSampler
 from tqdm.auto import tqdm
 
 from pipeline.bce_targets import (
     DISPUTED_BCE_TARGETS,
+    LEGACY_DISPUTED_BCE_TARGETS,
     DisputedBCETileDataset,
     bce_cache_path,
     build_bce_cache,
@@ -99,10 +100,43 @@ def tile_sample_ids(cache_path, image_ids, neg_ratio, rng, max_tiles=None, *, co
 def flip_rotate(image, mask, *extra_masks):
     """Apply one sampled flip and rotation to the image and every target."""
     k = int(torch.randint(0, 4, ()))
-    tensors = (image, mask, *extra_masks)
-    if torch.rand(()) < 0.5:
+    return orient_tile((image, mask, *extra_masks), k, torch.rand(()) < 0.5)
+
+
+def orient_tile(tensors, turns, mirror):
+    if mirror:
         tensors = tuple(tensor.flip(-1) for tensor in tensors)
-    return tuple(torch.rot90(tensor, k, (1, 2)) for tensor in tensors)
+    if turns:
+        tensors = tuple(torch.rot90(tensor, turns, (-2, -1)) for tensor in tensors)
+    return tensors
+
+
+class SampledTileOrientations(Dataset):
+    """Expose four distinct orientations per square tile, redrawn each epoch."""
+
+    def __init__(self, dataset, seed):
+        self.dataset = dataset
+        self.seed = seed
+        # Persistent workers need to see the new choices before each epoch's iterator starts.
+        self.orientations = torch.empty((len(dataset), 4), dtype=torch.uint8).share_memory_()
+        self.set_epoch(0)
+
+    def set_epoch(self, epoch):
+        generator = torch.Generator().manual_seed(self.seed + epoch)
+        order = torch.rand((len(self.dataset), 8), generator=generator).argsort(dim=1)
+        self.orientations.copy_(order[:, :4])
+
+    def __len__(self):
+        return 4 * len(self.dataset)
+
+    def __getitem__(self, index):
+        tile_index, slot = divmod(index, 4)
+        orientation = int(self.orientations[tile_index, slot])
+        mirror, turns = divmod(orientation, 4)
+        return orient_tile(self.dataset[tile_index], turns, mirror)
+
+    def close(self):
+        self.dataset.close()
 
 
 def save_checkpoint(path, model, epoch, base_ch, val_iou=None, extra=None):
@@ -368,9 +402,10 @@ def parse_args(argv=None):
                    help="native CUDA BatchNorm by default; cudnn restores ordinary PyTorch dispatch")
     p.add_argument("--loss", choices=("bce_soft_iou", "bce_dice"), default="bce_soft_iou",
                    help="0.2 BCE + 0.8 per-tile Soft IoU (smooth=0.5), or the model's baseline BCE/Dice")
-    p.add_argument("--bce-targets", choices=("binary", DISPUTED_BCE_TARGETS),
-                   help="BCE targets for fitting; default uses shared soft targets for bce_soft_iou "
-                        "and binary targets for bce_dice")
+    p.add_argument("--bce-targets", choices=("binary", DISPUTED_BCE_TARGETS, LEGACY_DISPUTED_BCE_TARGETS),
+                   help="target mode; bce_soft_iou defaults to shared targets for both loss terms")
+    p.add_argument("--tile-augmentation", choices=("half", "random"), default="half",
+                   help="four distinct orientations per training tile per epoch, or one random orientation")
     p.add_argument("--lr", type=float, default=1e-4, help="learning rate for the constant schedule")
     p.add_argument("--lr-schedule", choices=("cyclic", "constant"), default="cyclic")
     p.add_argument("--clr-min-lr", type=float, default=1e-4)
@@ -408,8 +443,8 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     if args.bce_targets is None:
         args.bce_targets = DISPUTED_BCE_TARGETS if args.loss == "bce_soft_iou" else "binary"
-    if args.bce_targets == DISPUTED_BCE_TARGETS and args.loss != "bce_soft_iou":
-        p.error(f"--bce-targets {DISPUTED_BCE_TARGETS} requires --loss bce_soft_iou")
+    if args.bce_targets != "binary" and args.loss != "bce_soft_iou":
+        p.error(f"--bce-targets {args.bce_targets} requires --loss bce_soft_iou")
     if not math.isfinite(args.neg_ratio) or args.neg_ratio < 0:
         p.error("--neg-ratio must be finite and nonnegative")
     if args.out_dir is None:
@@ -418,6 +453,8 @@ def parse_args(argv=None):
             run_name += f'_diskneg{args.neg_ratio}'
         if args.bce_targets != "binary":
             run_name += f'_{args.bce_targets}'
+        if args.tile_augmentation == "half":
+            run_name += '_four_orientations'
         args.out_dir = OUTPUT_ROOT / 'runs' / (run_name + '_val_iou')
     return args
 
@@ -551,13 +588,13 @@ def train_run(args, device, rank=0, world=1):
             ANNOTATION_PATH, split['train'], args.cache_dir, args.annotation_policy)
     cache_path = default_cache_path(args.cache_dir, training_annotation_path, TILE_SIZE,
                                     dense_image_ids=train_image_ids)
-    soft_bce = args.bce_targets == DISPUTED_BCE_TARGETS
+    soft_bce = args.bce_targets != "binary"
     if rank == 0:
         print(json.dumps(build_cache(training_annotation_path, TRAIN_IMAGES, cache_path, tile_size=TILE_SIZE,
                                      source_image_ids=train_image_ids + val_image_ids,
                                      dense_image_ids=train_image_ids)), flush=True)
         if soft_bce:
-            build_bce_cache(cache_path, training_annotation_path, split["train"])
+            build_bce_cache(cache_path, training_annotation_path, split["train"], args.bce_targets)
     if distributed:
         dist.barrier()
 
@@ -572,13 +609,18 @@ def train_run(args, device, rank=0, world=1):
 
     loader_kwargs = dict(batch_size=args.batch_size // world, num_workers=args.num_workers,
                          pin_memory=device.type == "cuda", persistent_workers=args.num_workers > 0)
+    transform = flip_rotate if args.tile_augmentation == "random" else None
     if soft_bce:
-        bce_targets = load_bce_targets(bce_cache_path(cache_path))
-        dataset = DisputedBCETileDataset(cache_path, train_ids, bce_targets, transform=flip_rotate)
+        bce_targets = load_bce_targets(bce_cache_path(cache_path, args.bce_targets))
+        dataset = DisputedBCETileDataset(cache_path, train_ids, bce_targets, transform=transform)
         if rank == 0:
             print(f"Shared BCE targets for {sum(tile in bce_targets for tile in train_ids)} fitting tiles", flush=True)
     else:
-        dataset = CachedFilamentTileDataset(cache_path, train_ids, transform=flip_rotate)
+        dataset = CachedFilamentTileDataset(cache_path, train_ids, transform=transform)
+    if args.tile_augmentation == "half":
+        dataset = SampledTileOrientations(dataset, args.seed)
+    if rank == 0:
+        print(f"Tile augmentation={args.tile_augmentation}; training samples per epoch={len(dataset)}", flush=True)
     sampler = (DistributedSampler(dataset, num_replicas=world, rank=rank, seed=args.seed, drop_last=False)
                if distributed else None)
     train_loader = DataLoader(dataset, shuffle=sampler is None, sampler=sampler, **loader_kwargs)
@@ -596,7 +638,8 @@ def train_run(args, device, rank=0, world=1):
     raw_model = raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.Adam(raw_model.parameters(), lr=args.lr,
                                  **({"fused": True} if args.fused_adam else {}))
-    criterion = (BCESoftIoULoss() if args.loss == "bce_soft_iou" else
+    criterion = (BCESoftIoULoss(shared_targets=args.bce_targets == DISPUTED_BCE_TARGETS)
+                 if args.loss == "bce_soft_iou" else
                  UNet3PlusLoss() if args.model == "unet3plus" else BCEDiceLoss())
     updates_per_epoch = min(len(train_loader), args.max_batches) if args.max_batches else len(train_loader)
     lr_scheduler, lr_schedule = make_lr_scheduler(optimizer, args, updates_per_epoch)
@@ -631,6 +674,7 @@ def train_run(args, device, rank=0, world=1):
 
     meta = {"annotation_policy": args.annotation_policy, "annotation_policy_metadata": policy_summary,
             "bce_targets": args.bce_targets,
+            "tile_augmentation": args.tile_augmentation,
             "training_crops": CROP_POLICY,
             "loss": ("bce_soft_iou" if args.loss == "bce_soft_iou" else
                      "per_tile_bce_dice_smooth1_mean_heads" if args.model == "unet3plus" else "legacy_bce_dice"),
@@ -660,6 +704,8 @@ def train_run(args, device, rank=0, world=1):
     try:
         for epoch in range(1, args.epochs + 1):
             start = time.time()
+            if args.tile_augmentation == "half" and epoch > 1:
+                dataset.set_epoch(epoch - 1)
             if sampler is not None:
                 sampler.set_epoch(epoch)
             train_metrics = run_epoch(model, train_loader, criterion, device, optimizer, scaler,

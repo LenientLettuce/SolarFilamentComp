@@ -11,15 +11,26 @@ center scorers use the checkpoint's selected training images. The mask scorers
 use up to 47 of those images, selected by seed to fit the training budget.
 Proposal evaluation uses the checkpoint's held-out validation split.
 
-Segmenter training defaults to `disputed_bce_v1` with BCE + Soft IoU. After
-the annotation policy, positive tiles from two-drawing fitting images share a
-native-resolution BCE map. Agreement uses 1.00 or 0.00. Disputed foreground
-uses 0.47 within 3 Euclidean pixels of the other drawing's foreground and
-0.26 elsewhere. Each tile keeps its own binary mask for Soft IoU and training
-metrics. Negative tiles, other drawing counts, and validation use binary BCE.
-The shared BCE cache is stored separately from the hard-mask cache.
+Segmenter training defaults to `shared_segmentation_v2` with BCE and min/max
+Soft IoU using the same native-resolution confidence map across drawings of
+each fitting frame. With two drawings, agreement uses 1.00 or 0.00. Disputed
+foreground uses 0.47 within 3 Euclidean pixels of the other drawing's
+foreground and 0.26 elsewhere. With three or more drawings, confidence is the
+fraction that marks each pixel. Hard masks remain the reference for tile
+metrics, and validation uses the original annotations. The shared target cache
+is stored separately from the hard-mask cache. `--bce-targets disputed_bce_v1`
+selects the earlier BCE-only policy.
 To reproduce binary BCE, set `BCE_TARGETS = "binary"` in the notebook or pass
 `--bce-targets binary` to `python -m pipeline.train`.
+
+Each full segmenter training epoch draws four distinct orientations per cached
+tile from the eight possible square-tile orientations, including quarter-turn
+rotations and both horizontal and vertical flips. The image, hard mask, and any
+soft BCE target receive the same transform. Validation uses the original
+orientation. The cache size stays the same, and a full epoch has four times
+as many training samples. CyclicLR half-cycles measured in epochs also take more
+updates. Set `TILE_AUGMENTATION="random"` in the notebook or pass
+`--tile-augmentation random` to sample one orientation per tile per epoch.
 
 The proposal stage uses the notebook's `COMPILE_MODEL` and `USE_DDP` settings.
 On reruns it reuses a completed proposal bundle bound to the exact segmenter
@@ -31,6 +42,14 @@ python -m pipeline.train_proposals --checkpoint runs/my_run/best_model.pth --com
 python -m pipeline.evaluate --checkpoint runs/my_run/best_model.pth --proposal-preset runs/my_run/proposals/weights.pt --out-dir runs/my_run/proposals
 python -m pipeline.predict --checkpoint runs/my_run/best_model.pth --proposal-preset runs/my_run/proposals/weights.pt --out runs/my_run/proposals/submission.csv
 ```
+
+The detector draws four orientations of one crop per fitting frame each
+epoch, rotating its center heatmap and swapping width and height on quarter
+turns. The mask and center scorers regenerate features and labels for up to
+four views per fitting frame. Mask IoU uses rotated COCO masks and center
+matches use peaks mapped back to native coordinates. The scorers average
+over all prepared drawings, including empty ones. The bundle records how
+many scorer views and examples fit in the preparation budget.
 
 The proposal trainer has a shared 45-minute
 wall-clock budget for data preparation and fitting and may finish earlier.

@@ -23,6 +23,7 @@ import torch.distributed as dist
 import torch.nn as nn
 from PIL import Image
 
+from pipeline.bce_targets import DisputedBCETileDataset
 from pipeline.cache import CachedFilamentTileDataset, default_cache_path, sample_ids_for_source_images
 from pipeline import data, evaluate, predict, train
 from pipeline.components import intensity_connected_labels, largest_component_ids, select_component_mask
@@ -153,6 +154,11 @@ def check_small_training():
         opened.append(dataset)  # keep readers alive to verify explicit cleanup
         return dataset
 
+    def make_disputed_dataset(*args, **kwargs):
+        dataset = DisputedBCETileDataset(*args, **kwargs)
+        opened.append(dataset)
+        return dataset
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         images = root / "images"
@@ -168,12 +174,14 @@ def check_small_training():
         with patch("torch.cuda.is_available", return_value=False), \
              patch("torch.cuda.device_count", return_value=0), \
              patch.object(train, "CachedFilamentTileDataset", side_effect=make_dataset), \
+             patch.object(train, "DisputedBCETileDataset", side_effect=make_disputed_dataset), \
              patch.multiple(train, ANNOTATION_PATH=annotations, TRAIN_IMAGES=images,
                             load_coco=lambda: coco, load_or_make_split=lambda _: split):
             best = train.main(["--out-dir", str(root / "run"), "--cache-dir", str(root / "cache"),
                                "--epochs", "1", "--batch-size", "2", "--base-ch", "2", "--cat-ch", "2", "--levels", "4", "--max-batches", "1"])
         checkpoint = torch.load(best, map_location="cpu", weights_only=False)
         assert checkpoint["tile_size"] == 256 and checkpoint["neg_ratio"] == 0
+        assert checkpoint["tile_augmentation"] == "half"
         assert checkpoint["fusion_order"] == "project_first"
         restored, _ = load_checkpoint(best)
         assert restored.fusion_order == "project_first"

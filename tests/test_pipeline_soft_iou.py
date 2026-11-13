@@ -13,7 +13,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from pipeline.bce_targets import DISPUTED_BCE_TARGETS, DisputedBCETileDataset, build_bce_cache, load_bce_targets
 from pipeline.cache import CachedFilamentTileDataset, _sample_rows, build_cache, default_cache_path
 from pipeline.models import BCESoftIoULoss, ModelWithLoss
-from pipeline.train import deadline_stop_ready, flip_rotate, make_lr_scheduler, parse_args, run_epoch
+from pipeline.train import SampledTileOrientations, deadline_stop_ready, flip_rotate, make_lr_scheduler, parse_args, run_epoch
 
 
 def test_weighted_per_tile_multi_head_loss_and_gradients():
@@ -68,8 +68,10 @@ def test_shared_bce_cache_and_augmentation(tmp_path):
     assert build_bce_cache(hard_path, annotation_path, fitting) == sidecar
     soft = load_bce_targets(sidecar)
     rows = list(_sample_rows(hard_path, drawing_ids, "sample_id, source_image_id, x, y, has_filament", ""))
-    assert set(soft) == {key for key, drawing, _, _, positive in rows
-                         if drawing.startswith("pair.jpg:") and positive}
+    assert {key for key, drawing, _, _, positive in rows
+            if drawing.startswith("pair.jpg:") and positive} <= set(soft)
+    assert any(drawing.startswith("three.jpg:") and key in soft for key, drawing, *_ in rows)
+    assert all(drawing.startswith(("pair.jpg:", "three.jpg:")) for key, drawing, *_ in rows if key in soft)
     samples = [row[0] for row in rows if row[1].startswith("pair.jpg:") and row[2:4] == (0, 0)]
     hard_ds = CachedFilamentTileDataset(hard_path, samples)
     soft_ds = DisputedBCETileDataset(hard_path, samples, soft)
@@ -87,6 +89,34 @@ def test_shared_bce_cache_and_augmentation(tmp_path):
         assert torch.equal(augmented_image, expected_image)
         assert torch.equal(augmented_hard, expected_hard)
         assert torch.equal(augmented_bce.unique(), bce.unique())
+
+        shared_loss = BCESoftIoULoss(shared_targets=True)
+        logits = torch.zeros_like(hard.unsqueeze(0))
+        torch.testing.assert_close(shared_loss(logits, hard.unsqueeze(0), bce.unsqueeze(0)),
+                                   shared_loss(logits, soft_ds[1][1].unsqueeze(0), bce.unsqueeze(0)))
+        soft_batch = bce.unsqueeze(0)
+        matching_logits = torch.logit(soft_batch.clamp(1e-6, 1 - 1e-6))
+        assert shared_loss(matching_logits, hard.unsqueeze(0), soft_batch) < shared_loss(
+            matching_logits + 0.5, hard.unsqueeze(0), soft_batch)
+        views = SampledTileOrientations(soft_ds, seed=42)
+        assert len(views) == 4 * len(soft_ds)
+        loader = DataLoader(views, batch_size=None, num_workers=1, persistent_workers=True)
+        original_choices = views.orientations.clone()
+        for epoch in range(2):
+            views.set_epoch(epoch)
+            for choices in views.orientations.tolist():
+                assert len(set(choices)) == 4
+            for index, actual in enumerate(loader):
+                tile_index, slot = divmod(index, 4)
+                orientation = int(views.orientations[tile_index, slot])
+                for source, transformed in zip(soft_ds[tile_index], actual):
+                    source = source.numpy()
+                    if orientation >= 4:
+                        source = np.flip(source, axis=-1)
+                    expected = np.rot90(source, orientation % 4, axes=(-2, -1))
+                    np.testing.assert_array_equal(transformed.numpy(), expected)
+        assert not torch.equal(original_choices, views.orientations)
+        del loader
     finally:
         for dataset in (hard_ds, soft_ds, augmented_ds):
             dataset.close()

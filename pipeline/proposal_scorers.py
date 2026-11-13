@@ -128,9 +128,9 @@ def features(peaks, embedding):
     return np.column_stack((raw,tile,at_peak,at_peak-pooled)).astype(np.float32)
 
 
-def labels(peaks, drawings):
+def labels(peaks, drawings, *, include_empty=False):
     target = np.zeros((len(peaks),3),np.float32)
-    used = [drawing for drawing in drawings if drawing]
+    used = drawings if include_empty else [drawing for drawing in drawings if drawing]
     if not used:
         return target
     y,x,_,w,h = peaks.T
@@ -154,8 +154,8 @@ def labels(peaks, drawings):
     return target/len(used)
 
 
-def drawings_for(names):
-    coco = load_coco()
+def drawings_for(names, coco=None):
+    coco = load_coco() if coco is None else coco
     wanted = set(names)
     result = defaultdict(list)
     mapping = {}

@@ -1,4 +1,4 @@
-"""Separate cache for shared BCE targets on two-drawing fitting images."""
+"""Separate cache for shared segmentation targets on multi-drawing fitting images."""
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -12,7 +12,8 @@ from pipeline.cache import CachedFilamentTileDataset, _rasterize_mask, _sample_r
 from pipeline.data import annotations_by_drawing, drawings_by_file, load_coco
 
 
-DISPUTED_BCE_TARGETS = "disputed_bce_v1"
+LEGACY_DISPUTED_BCE_TARGETS = "disputed_bce_v1"
+DISPUTED_BCE_TARGETS = "shared_segmentation_v2"
 
 
 def shared_bce_target(first, second):
@@ -30,16 +31,24 @@ def shared_bce_target(first, second):
     return target
 
 
-def bce_cache_path(hard_cache_path):
+def shared_segmentation_target(masks):
+    """Use the same confidence map for every drawing of a source frame."""
+    if len(masks) == 2:
+        return shared_bce_target(*masks)
+    votes = np.count_nonzero(masks, axis=0)
+    return np.rint(100 * votes / len(masks)).astype(np.uint8)
+
+
+def bce_cache_path(hard_cache_path, mode=DISPUTED_BCE_TARGETS):
     # The hard-cache identity covers prepared annotations, fitting drawing IDs,
     # rasterization, tile size and dense crop geometry.
     path = Path(hard_cache_path)
-    return path.with_name(f"{path.stem}.{DISPUTED_BCE_TARGETS}.sqlite3")
+    return path.with_name(f"{path.stem}.{mode}.sqlite3")
 
 
-def build_bce_cache(hard_cache_path, prepared_annotations, fitting_files):
+def build_bce_cache(hard_cache_path, prepared_annotations, fitting_files, mode=DISPUTED_BCE_TARGETS):
     """Build targets once per hard-cache identity, committing the sidecar atomically."""
-    path = bce_cache_path(hard_cache_path)
+    path = bce_cache_path(hard_cache_path, mode)
     with closing(sqlite3.connect(path, timeout=600)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         if connection.execute("PRAGMA user_version").fetchone()[0] == 1:
@@ -52,19 +61,20 @@ def build_bce_cache(hard_cache_path, prepared_annotations, fitting_files):
         connection.execute("CREATE TABLE targets (sample_id TEXT PRIMARY KEY, target BLOB NOT NULL)")
         for filename in fitting_files:
             drawing_ids = by_file[filename]
-            if len(drawing_ids) != 2:
+            if len(drawing_ids) < 2 or (mode == LEGACY_DISPUTED_BCE_TARGETS and len(drawing_ids) != 2):
                 continue
+            selection = "AND has_filament = 1" if mode == LEGACY_DISPUTED_BCE_TARGETS else ""
             rows = list(_sample_rows(
-                hard_cache_path, drawing_ids, "sample_id, y, x, height, width", "AND has_filament = 1"
+                hard_cache_path, drawing_ids, "sample_id, y, x, height, width", selection
             ))
             if not rows:
                 continue
             masks = [_rasterize_mask(records[d]["width"], records[d]["height"], annotations.get(d, ()))
                      for d in drawing_ids]
-            target = shared_bce_target(*masks)
+            target = shared_segmentation_target(masks)
             connection.executemany("INSERT INTO targets VALUES (?, ?)", (
                 (tile_id, zlib.compress(target[y:y + h, x:x + w].tobytes(), level=1))
-                for tile_id, y, x, h, w in rows
+                for tile_id, y, x, h, w in rows if target[y:y + h, x:x + w].any()
             ))
         connection.execute("PRAGMA user_version = 1")
     return path
