@@ -51,8 +51,10 @@ matches use peaks mapped back to native coordinates. The scorers average
 over all prepared drawings, including empty ones. The bundle records how
 many scorer views and examples fit in the preparation budget.
 
-The proposal trainer has a shared 45-minute
-wall-clock budget for data preparation and fitting and may finish earlier.
+The proposal trainer defaults to a shared 45-minute wall-clock budget for
+data preparation and fitting and may finish earlier. Set
+`PROPOSAL_TRAINING_MINUTES` in the notebook or pass `--max-training-minutes`
+on the command line to use a different positive, finite budget.
 Use `--no-compile` for eager training. For compiled DDP on two GPUs, run the
 following on a single Linux/WSL2 or Kaggle host with NCCL and Triton available.
 

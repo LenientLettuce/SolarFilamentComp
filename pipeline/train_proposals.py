@@ -1,6 +1,7 @@
 """Fit the auxiliary proposal models with a shared wall-clock budget."""
 
 import argparse
+import math
 import os
 import subprocess
 import sys
@@ -231,12 +232,12 @@ def main(argv=None):
                         help="segmenter checkpoint from your training run")
     parser.add_argument("--out", type=Path, default=OUTPUT_ROOT / "runs/proposals/weights.pt")
     parser.add_argument("--max-training-minutes", type=float, default=45.0,
-                        help="shared wall-clock budget for preparation and fitting (maximum 45)")
+                        help="shared wall-clock budget for preparation and fitting (default: 45 minutes)")
     parser.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False,
                         help="compile the detector and scorer training forwards with torch.compile")
     args = parser.parse_args(argv)
-    if not 0 < args.max_training_minutes <= 45:
-        parser.error("--max-training-minutes must be greater than 0 and at most 45")
+    if not math.isfinite(args.max_training_minutes) or args.max_training_minutes <= 0:
+        parser.error("--max-training-minutes must be a finite positive number")
     world = int(os.environ.get("WORLD_SIZE", "1"))
     rank = int(os.environ["RANK"]) if world > 1 else 0
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -250,7 +251,9 @@ def main(argv=None):
     if args.compile:
         check_compile_support(device)
     if world > 1:
-        dist.init_process_group(ddp_backend(device), timeout=timedelta(minutes=50))
+        # Other ranks can wait while rank zero prepares the training data.
+        timeout = timedelta(minutes=max(50, args.max_training_minutes + 5))
+        dist.init_process_group(ddp_backend(device), timeout=timeout)
     try:
         if rank == 0:
             print(f"Proposal training on {device}: compile={args.compile}, world_size={world}", flush=True)
