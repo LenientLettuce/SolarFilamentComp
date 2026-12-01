@@ -1,0 +1,8 @@
+{
+  "frames": 106,
+  "all_exact_coordinate_matches": true,
+  "total_tiles": 4911,
+  "expected_total_tiles": 4911,
+  "no_validation_weight_updates": true,
+  "fixed_mixed_model": "primary_only_at_supplement_cutoff"
+}

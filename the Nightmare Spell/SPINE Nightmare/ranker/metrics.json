@@ -1,0 +1,43 @@
+{
+  "metric": "organizer_notebook_all_pairs_iou_gt_0.5_float32_v1",
+  "validation_frames": 106,
+  "full_frame": {
+    "pq": 0.4148743026269713,
+    "sq": 0.6749685769661878,
+    "rq": 0.6146572104018913,
+    "precision": 0.6122448979591837,
+    "recall": 0.6170886075949367,
+    "tp": 780,
+    "fp": 494,
+    "fn": 484,
+    "one_to_many": 69,
+    "many_to_one": 21
+  },
+  "evaluation_frames": 53,
+  "evaluation": {
+    "pq": 0.4146046225056863,
+    "sq": 0.6732090208867584,
+    "rq": 0.6158631415241057,
+    "precision": 0.6,
+    "recall": 0.6325878594249201,
+    "tp": 396,
+    "fp": 264,
+    "fn": 230,
+    "one_to_many": 35,
+    "many_to_one": 10
+  },
+  "best_epochs": [
+    4,
+    3,
+    5,
+    5,
+    3
+  ],
+  "trained_epochs": [
+    5,
+    5,
+    5,
+    5,
+    5
+  ]
+}

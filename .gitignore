@@ -1,12 +1,41 @@
-MAGFiLO_1.0_Kaggle_2026
-.venv
-best_model.pth
-last_model.pth
+# Local datasets and generated training assets.
+MAGFiLO_1.0_Kaggle_2026/
+.venv/
 cache/
 runs/
 __pycache__/
+*.py[cod]
 .ipynb_checkpoints/
-/.pytest_cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pipeline_code/
+compiler_cache/
+triton_cache/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+*.pid
+*.npz
+*.npy
+*.zip
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+
+# Frozen weights read or verified by Nightmare Spell inference.
+!/the Nightmare Spell/SPINE Nightmare/base/best_model.pth
+!/the Nightmare Spell/SPINE Nightmare/small/best_model.pth
+!/the Nightmare Spell/SPINE Nightmare/large/best_model.pth
+!/the Nightmare Spell/SPINE Nightmare/ranker/ranker.pth
+!/the Nightmare Spell/spine_proposal_run_005/spine_proposal.pth
+!/the Nightmare Spell/MOAB_50_50_balanced_ridge_validation_20261119/router.pth
+!/the Nightmare Spell/MOAB_50_50_balanced_ridge_validation_20261119/base/best_model.pth
+!/the Nightmare Spell/MOAB_50_50_balanced_ridge_validation_20261119/small/best_model.pth
+!/the Nightmare Spell/MOAB_50_50_balanced_ridge_validation_20261119/large/best_model.pth
 
 # Regenerated experiment figures, arrays, and checkpoints (kept locally).
 /tests/poc_outputs/
@@ -15,8 +44,6 @@ __pycache__/
 /tests/connected_components_graphs/
 /submission.csv
 /Current_Best_Model
-/tests/Good But Not Using No More
-/tests/Failed
 /tests/adaptive_tiling_runs
 dense_run/dense_best.pth
 
@@ -24,20 +51,66 @@ dense_run/dense_best.pth
 /tests/inference_fixes_run/probabilities/
 /tests/inference_fixes_run/new_predictions/
 /tests/inference_fixes_run/notebook_runtime/
-/dense_run
-/eda
-/efficiency_study
 /Old_Best_Model
 /tests/loss_function_runs
 /tests/gap_reinference_runs
-/experiments
-/Best_Image
-/inference_round2
-/inference_round3
-/inference_round4
-/inference_round5
-/inference_study
 /New_Best_Model
 pipeline.zip
 /Bestest Yet Model
 /tests/disputed_bce_ab
+
+# Historic experiments publish source and Markdown summaries.
+/Best_Image/**
+!/Best_Image/**/
+!/Best_Image/**/*.py
+!/Best_Image/**/*.md
+/dense_run/**
+!/dense_run/**/
+!/dense_run/*.py
+!/dense_run/*.md
+!/dense_run/source_notebook.ipynb
+/eda/**
+!/eda/**/
+!/eda/**/*.md
+!/eda/**/*.py
+/efficiency_study/results/
+/inference_round[2-5]/*_per_frame.json
+
+# Per-run artifacts, datasets, and archived checkpoints.
+/results/
+/competition submission/models/
+/MOAB/crackvision12k_transfer_*/
+/the Nightmare Spell/Base Model/local_run_*/
+/the Nightmare Spell/Base Model/local_smoke*/
+/the Nightmare Spell/Base Model/local_cache/
+/the Nightmare Spell/Base Model/smoke_cache/
+/the Nightmare Spell/old 50 models/
+/the Nightmare Spell/Trained Models/
+/the Nightmare Spell/Remove/**
+!/the Nightmare Spell/Remove/**/
+!/the Nightmare Spell/Remove/**/*.py
+!/the Nightmare Spell/Remove/**/*.md
+/the Nightmare Spell/SPINE Nightmare/router_and_spine*/
+/the Nightmare Spell/SPINE Nightmare/ranker_continuation_1h/
+/the Nightmare Spell/SPINE Nightmare/ranker/member_*_history.json
+/the Nightmare Spell/SPINE Nightmare/ranker/training_records/
+/the Nightmare Spell/SPINE Nightmare/test_frozen/
+/the Nightmare Spell/SPINE Nightmare/test_dataverse/predictions/
+/the Nightmare Spell/SPINE Nightmare/test_dataverse/smoke/
+/the Nightmare Spell/SPINE Nightmare/validation/*smoke/
+/the Nightmare Spell/SPINE Nightmare/validation/*/predictions/
+/the Nightmare Spell/SPINE Nightmare/validation/*/predictions.json
+/the Nightmare Spell/SPINE Nightmare/validation/tuned/coarse_*.json
+/the Nightmare Spell/SPINE Nightmare/validation/tuned/refine_*.json
+/the Nightmare Spell/MOAB_50_50_balanced_ridge_validation_20261119/frame_timings.json
+/the Nightmare Spell/MOAB_50_50_balanced_ridge_validation_20261119/progress.json
+/the Nightmare Spell/spine_proposal_run_005/training_history.json
+/the Nightmare Spell/standalone ranker 2x/run_001/**
+!/the Nightmare Spell/standalone ranker 2x/run_001/**/
+!/the Nightmare Spell/standalone ranker 2x/run_001/runtime_dependencies.json
+!/the Nightmare Spell/standalone ranker 2x/run_001/report/REPORT.md
+/transfer_datasets/solar_external/data/
+/transfer_datasets/solar_external/source_index/
+/transfer_datasets/local_provenance/
+/transfer_datasets/swefil/download/
+/transfer_datasets/reports_archive/**/per_image.csv

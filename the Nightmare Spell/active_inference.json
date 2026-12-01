@@ -1,0 +1,8 @@
+{
+  "run_dir": "MOAB_50_50_balanced_ridge_validation_20261119",
+  "routing_policy": "ridge_balanced_native_0.95",
+  "pipeline": "standalone_ranker_2x",
+  "ranker_run": "standalone ranker 2x/run_001",
+  "spine_models": "SPINE Nightmare",
+  "spine_ranker": "SPINE Nightmare/ranker"
+}

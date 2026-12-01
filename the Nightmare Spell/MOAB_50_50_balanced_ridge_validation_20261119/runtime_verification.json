@@ -1,0 +1,16 @@
+{
+  "validation_frames": 106,
+  "routed_tiles": 4911,
+  "all_coordinates_match_prototype": true,
+  "active_entry_point_matches_report": true,
+  "verified_file": "20110205082634Lh.jpeg",
+  "verified_instances": 3,
+  "all_report_links_exist": true,
+  "fresh_walkthroughs": 9,
+  "checkpoint_and_code_hashes_match": true,
+  "router_splits_disjoint_from_validation": true,
+  "expert_weights_unchanged": true,
+  "router_weights_unchanged": true,
+  "gate_and_selector_weights_unchanged": true,
+  "no_training_during_run": true
+}

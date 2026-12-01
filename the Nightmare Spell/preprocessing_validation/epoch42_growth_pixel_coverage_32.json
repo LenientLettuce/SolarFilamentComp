@@ -1,0 +1,1296 @@
+{
+  "epoch": 42,
+  "validation_images": 106,
+  "annotated_pixels": 2609197,
+  "checkpoint_sha256": "7129df149dc98f00d3e6f6a251857c0a8bdad7d34ee6987ab16ce6aca102dc94",
+  "pinned_settings": {
+    "seed_threshold": 0.002,
+    "growth_threshold": 5e-07,
+    "max_growth_px": 128
+  },
+  "results": {
+    "32": {
+      "covered_annotation_pixels": 2549405,
+      "contrast_annotation_pixels": 2547624,
+      "contrast_disk_pixels": 23748225,
+      "proposal_coverage": 0.9770841373801978,
+      "contrast_coverage": 0.9764015518950849,
+      "contrast_disk_fraction": 0.08794410537740002
+    }
+  },
+  "per_image": [
+    {
+      "filename": "20110205082634Lh.jpeg",
+      "annotated_pixels": 8281,
+      "disk_pixels": 2544807,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 8281,
+          "contrast_annotation_pixels": 8281,
+          "contrast_disk_pixels": 133132
+        }
+      }
+    },
+    {
+      "filename": "20110312082634Lh.jpeg",
+      "annotated_pixels": 10314,
+      "disk_pixels": 2535982,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 10310,
+          "contrast_annotation_pixels": 10310,
+          "contrast_disk_pixels": 231904
+        }
+      }
+    },
+    {
+      "filename": "20110510063134Lh.jpeg",
+      "annotated_pixels": 14299,
+      "disk_pixels": 2542551,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 14299,
+          "contrast_annotation_pixels": 14299,
+          "contrast_disk_pixels": 241537
+        }
+      }
+    },
+    {
+      "filename": "20110511063154Uh.jpeg",
+      "annotated_pixels": 11016,
+      "disk_pixels": 2556762,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 10203,
+          "contrast_annotation_pixels": 10203,
+          "contrast_disk_pixels": 157272
+        }
+      }
+    },
+    {
+      "filename": "20110526122534Ch.jpeg",
+      "annotated_pixels": 13954,
+      "disk_pixels": 2534605,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 13954,
+          "contrast_annotation_pixels": 13954,
+          "contrast_disk_pixels": 301086
+        }
+      }
+    },
+    {
+      "filename": "20110711071214Th.jpeg",
+      "annotated_pixels": 12963,
+      "disk_pixels": 2563216,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 12963,
+          "contrast_annotation_pixels": 12963,
+          "contrast_disk_pixels": 212463
+        }
+      }
+    },
+    {
+      "filename": "20110728084714Th.jpeg",
+      "annotated_pixels": 2940,
+      "disk_pixels": 2563390,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 2940,
+          "contrast_annotation_pixels": 2940,
+          "contrast_disk_pixels": 85874
+        }
+      }
+    },
+    {
+      "filename": "20110823120334Ch.jpeg",
+      "annotated_pixels": 16419,
+      "disk_pixels": 2548020,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 16058,
+          "contrast_annotation_pixels": 16058,
+          "contrast_disk_pixels": 167061
+        }
+      }
+    },
+    {
+      "filename": "20110918112834Ch.jpeg",
+      "annotated_pixels": 41364,
+      "disk_pixels": 2551695,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 40028,
+          "contrast_annotation_pixels": 40028,
+          "contrast_disk_pixels": 335522
+        }
+      }
+    },
+    {
+      "filename": "20110923112234Ch.jpeg",
+      "annotated_pixels": 18084,
+      "disk_pixels": 2553146,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 17679,
+          "contrast_annotation_pixels": 17679,
+          "contrast_disk_pixels": 260164
+        }
+      }
+    },
+    {
+      "filename": "20111112193254Bh.jpeg",
+      "annotated_pixels": 50841,
+      "disk_pixels": 2505896,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 50428,
+          "contrast_annotation_pixels": 50428,
+          "contrast_disk_pixels": 393920
+        }
+      }
+    },
+    {
+      "filename": "20111208063134Lh.jpeg",
+      "annotated_pixels": 25049,
+      "disk_pixels": 2537726,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 25049,
+          "contrast_annotation_pixels": 25049,
+          "contrast_disk_pixels": 428710
+        }
+      }
+    },
+    {
+      "filename": "20111223085314Th.jpeg",
+      "annotated_pixels": 20968,
+      "disk_pixels": 2561967,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 20968,
+          "contrast_annotation_pixels": 20968,
+          "contrast_disk_pixels": 369579
+        }
+      }
+    },
+    {
+      "filename": "20120103104134Ch.jpeg",
+      "annotated_pixels": 21834,
+      "disk_pixels": 2549687,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 21825,
+          "contrast_annotation_pixels": 21825,
+          "contrast_disk_pixels": 371943
+        }
+      }
+    },
+    {
+      "filename": "20120116063254Uh.jpeg",
+      "annotated_pixels": 23120,
+      "disk_pixels": 2553815,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 22444,
+          "contrast_annotation_pixels": 22444,
+          "contrast_disk_pixels": 348714
+        }
+      }
+    },
+    {
+      "filename": "20120213063134Lh.jpeg",
+      "annotated_pixels": 62634,
+      "disk_pixels": 2539254,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 54446,
+          "contrast_annotation_pixels": 53922,
+          "contrast_disk_pixels": 313083
+        }
+      }
+    },
+    {
+      "filename": "20120217063154Uh.jpeg",
+      "annotated_pixels": 10544,
+      "disk_pixels": 2555744,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 10544,
+          "contrast_annotation_pixels": 10544,
+          "contrast_disk_pixels": 285493
+        }
+      }
+    },
+    {
+      "filename": "20120318063154Uh.jpeg",
+      "annotated_pixels": 14809,
+      "disk_pixels": 2559790,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 14379,
+          "contrast_annotation_pixels": 14379,
+          "contrast_disk_pixels": 144756
+        }
+      }
+    },
+    {
+      "filename": "20120404063154Uh.jpeg",
+      "annotated_pixels": 35730,
+      "disk_pixels": 2555361,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 35730,
+          "contrast_annotation_pixels": 35730,
+          "contrast_disk_pixels": 215109
+        }
+      }
+    },
+    {
+      "filename": "20120414115434Ch.jpeg",
+      "annotated_pixels": 24698,
+      "disk_pixels": 2556443,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 24696,
+          "contrast_annotation_pixels": 24696,
+          "contrast_disk_pixels": 297340
+        }
+      }
+    },
+    {
+      "filename": "20120424120134Ch.jpeg",
+      "annotated_pixels": 18278,
+      "disk_pixels": 2556565,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 18278,
+          "contrast_annotation_pixels": 18278,
+          "contrast_disk_pixels": 325322
+        }
+      }
+    },
+    {
+      "filename": "20120610175114Mh.jpeg",
+      "annotated_pixels": 62195,
+      "disk_pixels": 2542664,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 61710,
+          "contrast_annotation_pixels": 61710,
+          "contrast_disk_pixels": 313474
+        }
+      }
+    },
+    {
+      "filename": "20120803102114Th.jpeg",
+      "annotated_pixels": 53570,
+      "disk_pixels": 2557033,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 53570,
+          "contrast_annotation_pixels": 53570,
+          "contrast_disk_pixels": 387509
+        }
+      }
+    },
+    {
+      "filename": "20120910074014Th.jpeg",
+      "annotated_pixels": 24385,
+      "disk_pixels": 2552010,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 24385,
+          "contrast_annotation_pixels": 24385,
+          "contrast_disk_pixels": 230432
+        }
+      }
+    },
+    {
+      "filename": "20120914063134Lh.jpeg",
+      "annotated_pixels": 8104,
+      "disk_pixels": 2556025,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 8104,
+          "contrast_annotation_pixels": 8104,
+          "contrast_disk_pixels": 107850
+        }
+      }
+    },
+    {
+      "filename": "20121009165914Mh.jpeg",
+      "annotated_pixels": 29730,
+      "disk_pixels": 2560977,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 29082,
+          "contrast_annotation_pixels": 29082,
+          "contrast_disk_pixels": 138119
+        }
+      }
+    },
+    {
+      "filename": "20121026063134Lh.jpeg",
+      "annotated_pixels": 20344,
+      "disk_pixels": 2553891,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 19598,
+          "contrast_annotation_pixels": 19598,
+          "contrast_disk_pixels": 365308
+        }
+      }
+    },
+    {
+      "filename": "20121108155954Bh.jpeg",
+      "annotated_pixels": 9275,
+      "disk_pixels": 2551728,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 9275,
+          "contrast_annotation_pixels": 9275,
+          "contrast_disk_pixels": 227861
+        }
+      }
+    },
+    {
+      "filename": "20121118092514Th.jpeg",
+      "annotated_pixels": 34046,
+      "disk_pixels": 2517957,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 34016,
+          "contrast_annotation_pixels": 34016,
+          "contrast_disk_pixels": 348708
+        }
+      }
+    },
+    {
+      "filename": "20121129063154Uh.jpeg",
+      "annotated_pixels": 25502,
+      "disk_pixels": 2555439,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 24433,
+          "contrast_annotation_pixels": 24433,
+          "contrast_disk_pixels": 151537
+        }
+      }
+    },
+    {
+      "filename": "20121218063534Lh.jpeg",
+      "annotated_pixels": 48261,
+      "disk_pixels": 2560643,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 45281,
+          "contrast_annotation_pixels": 45281,
+          "contrast_disk_pixels": 282793
+        }
+      }
+    },
+    {
+      "filename": "20130303063134Lh.jpeg",
+      "annotated_pixels": 6800,
+      "disk_pixels": 2557921,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 6800,
+          "contrast_annotation_pixels": 6800,
+          "contrast_disk_pixels": 134223
+        }
+      }
+    },
+    {
+      "filename": "20130405114734Ch.jpeg",
+      "annotated_pixels": 14983,
+      "disk_pixels": 2554195,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 14972,
+          "contrast_annotation_pixels": 14972,
+          "contrast_disk_pixels": 296473
+        }
+      }
+    },
+    {
+      "filename": "20130616070414Th.jpeg",
+      "annotated_pixels": 15514,
+      "disk_pixels": 2566836,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 15514,
+          "contrast_annotation_pixels": 15514,
+          "contrast_disk_pixels": 288645
+        }
+      }
+    },
+    {
+      "filename": "20130705161714Mh.jpeg",
+      "annotated_pixels": 15694,
+      "disk_pixels": 2555369,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 15691,
+          "contrast_annotation_pixels": 15691,
+          "contrast_disk_pixels": 321257
+        }
+      }
+    },
+    {
+      "filename": "20130716162214Mh.jpeg",
+      "annotated_pixels": 21634,
+      "disk_pixels": 2552200,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 21563,
+          "contrast_annotation_pixels": 21563,
+          "contrast_disk_pixels": 303564
+        }
+      }
+    },
+    {
+      "filename": "20130719140154Bh.jpeg",
+      "annotated_pixels": 61842,
+      "disk_pixels": 2531142,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 55425,
+          "contrast_annotation_pixels": 55425,
+          "contrast_disk_pixels": 364253
+        }
+      }
+    },
+    {
+      "filename": "20130808140054Bh.jpeg",
+      "annotated_pixels": 11877,
+      "disk_pixels": 2563764,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 11877,
+          "contrast_annotation_pixels": 11877,
+          "contrast_disk_pixels": 230976
+        }
+      }
+    },
+    {
+      "filename": "20130809072814Th.jpeg",
+      "annotated_pixels": 15269,
+      "disk_pixels": 2550539,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 15269,
+          "contrast_annotation_pixels": 15269,
+          "contrast_disk_pixels": 306828
+        }
+      }
+    },
+    {
+      "filename": "20130901073614Th.jpeg",
+      "annotated_pixels": 25630,
+      "disk_pixels": 2547562,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 25630,
+          "contrast_annotation_pixels": 25595,
+          "contrast_disk_pixels": 345954
+        }
+      }
+    },
+    {
+      "filename": "20130921060834Lh.jpeg",
+      "annotated_pixels": 25050,
+      "disk_pixels": 2555793,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 25050,
+          "contrast_annotation_pixels": 25050,
+          "contrast_disk_pixels": 284454
+        }
+      }
+    },
+    {
+      "filename": "20130923060834Lh.jpeg",
+      "annotated_pixels": 62457,
+      "disk_pixels": 2559247,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 60852,
+          "contrast_annotation_pixels": 60487,
+          "contrast_disk_pixels": 263537
+        }
+      }
+    },
+    {
+      "filename": "20130925143254Bh.jpeg",
+      "annotated_pixels": 96869,
+      "disk_pixels": 2553177,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 95902,
+          "contrast_annotation_pixels": 95902,
+          "contrast_disk_pixels": 274627
+        }
+      }
+    },
+    {
+      "filename": "20131019080114Th.jpeg",
+      "annotated_pixels": 16935,
+      "disk_pixels": 2548737,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 14996,
+          "contrast_annotation_pixels": 14996,
+          "contrast_disk_pixels": 255323
+        }
+      }
+    },
+    {
+      "filename": "20131107043054Uh.jpeg",
+      "annotated_pixels": 47621,
+      "disk_pixels": 2558123,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 47494,
+          "contrast_annotation_pixels": 47365,
+          "contrast_disk_pixels": 295676
+        }
+      }
+    },
+    {
+      "filename": "20131224192154Bh.jpeg",
+      "annotated_pixels": 11188,
+      "disk_pixels": 2551263,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 11188,
+          "contrast_annotation_pixels": 11188,
+          "contrast_disk_pixels": 242897
+        }
+      }
+    },
+    {
+      "filename": "20131229112414Th.jpeg",
+      "annotated_pixels": 28516,
+      "disk_pixels": 2508138,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 26871,
+          "contrast_annotation_pixels": 26871,
+          "contrast_disk_pixels": 239792
+        }
+      }
+    },
+    {
+      "filename": "20140409081614Th.jpeg",
+      "annotated_pixels": 7039,
+      "disk_pixels": 2507836,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 7039,
+          "contrast_annotation_pixels": 7039,
+          "contrast_disk_pixels": 244215
+        }
+      }
+    },
+    {
+      "filename": "20140411013854Uh.jpeg",
+      "annotated_pixels": 14555,
+      "disk_pixels": 2560349,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 14555,
+          "contrast_annotation_pixels": 14555,
+          "contrast_disk_pixels": 169226
+        }
+      }
+    },
+    {
+      "filename": "20140414195834Ch.jpeg",
+      "annotated_pixels": 76325,
+      "disk_pixels": 2551374,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 68988,
+          "contrast_annotation_pixels": 68988,
+          "contrast_disk_pixels": 390841
+        }
+      }
+    },
+    {
+      "filename": "20140607112354Uh.jpeg",
+      "annotated_pixels": 11493,
+      "disk_pixels": 2560641,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 11493,
+          "contrast_annotation_pixels": 11493,
+          "contrast_disk_pixels": 224294
+        }
+      }
+    },
+    {
+      "filename": "20140609195854Bh.jpeg",
+      "annotated_pixels": 16917,
+      "disk_pixels": 2552329,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 16902,
+          "contrast_annotation_pixels": 16902,
+          "contrast_disk_pixels": 447882
+        }
+      }
+    },
+    {
+      "filename": "20140712195854Bh.jpeg",
+      "annotated_pixels": 10287,
+      "disk_pixels": 2553465,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 10237,
+          "contrast_annotation_pixels": 10237,
+          "contrast_disk_pixels": 298975
+        }
+      }
+    },
+    {
+      "filename": "20140803234534Lh.jpeg",
+      "annotated_pixels": 30193,
+      "disk_pixels": 2554530,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 30192,
+          "contrast_annotation_pixels": 30192,
+          "contrast_disk_pixels": 390877
+        }
+      }
+    },
+    {
+      "filename": "20140921195854Bh.jpeg",
+      "annotated_pixels": 13830,
+      "disk_pixels": 2554594,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 13830,
+          "contrast_annotation_pixels": 13830,
+          "contrast_disk_pixels": 272736
+        }
+      }
+    },
+    {
+      "filename": "20141214201834Ch.jpeg",
+      "annotated_pixels": 92614,
+      "disk_pixels": 2557892,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 90920,
+          "contrast_annotation_pixels": 90920,
+          "contrast_disk_pixels": 311351
+        }
+      }
+    },
+    {
+      "filename": "20150112081954Uh.jpeg",
+      "annotated_pixels": 101374,
+      "disk_pixels": 2561606,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 100128,
+          "contrast_annotation_pixels": 100128,
+          "contrast_disk_pixels": 353938
+        }
+      }
+    },
+    {
+      "filename": "20150228082414Th.jpeg",
+      "annotated_pixels": 94632,
+      "disk_pixels": 2509504,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 94116,
+          "contrast_annotation_pixels": 94116,
+          "contrast_disk_pixels": 335705
+        }
+      }
+    },
+    {
+      "filename": "20150314081954Uh.jpeg",
+      "annotated_pixels": 40702,
+      "disk_pixels": 2562757,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 40035,
+          "contrast_annotation_pixels": 40035,
+          "contrast_disk_pixels": 299127
+        }
+      }
+    },
+    {
+      "filename": "20150315082034Lh.jpeg",
+      "annotated_pixels": 21194,
+      "disk_pixels": 2552970,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 21046,
+          "contrast_annotation_pixels": 21046,
+          "contrast_disk_pixels": 277037
+        }
+      }
+    },
+    {
+      "filename": "20150421140454Bh.jpeg",
+      "annotated_pixels": 98943,
+      "disk_pixels": 2563684,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 98577,
+          "contrast_annotation_pixels": 98577,
+          "contrast_disk_pixels": 412335
+        }
+      }
+    },
+    {
+      "filename": "20150617161314Mh.jpeg",
+      "annotated_pixels": 54442,
+      "disk_pixels": 2553515,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 54442,
+          "contrast_annotation_pixels": 54442,
+          "contrast_disk_pixels": 292971
+        }
+      }
+    },
+    {
+      "filename": "20150621161314Mh.jpeg",
+      "annotated_pixels": 24389,
+      "disk_pixels": 2552430,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 22987,
+          "contrast_annotation_pixels": 22987,
+          "contrast_disk_pixels": 367200
+        }
+      }
+    },
+    {
+      "filename": "20150626161514Mh.jpeg",
+      "annotated_pixels": 27440,
+      "disk_pixels": 2554340,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 26711,
+          "contrast_annotation_pixels": 26557,
+          "contrast_disk_pixels": 196372
+        }
+      }
+    },
+    {
+      "filename": "20150630083214Th.jpeg",
+      "annotated_pixels": 7266,
+      "disk_pixels": 2504077,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 7065,
+          "contrast_annotation_pixels": 7065,
+          "contrast_disk_pixels": 184633
+        }
+      }
+    },
+    {
+      "filename": "20150806082034Lh.jpeg",
+      "annotated_pixels": 66603,
+      "disk_pixels": 2547535,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 62929,
+          "contrast_annotation_pixels": 62355,
+          "contrast_disk_pixels": 346308
+        }
+      }
+    },
+    {
+      "filename": "20151013144654Bh.jpeg",
+      "annotated_pixels": 10503,
+      "disk_pixels": 2561093,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 10503,
+          "contrast_annotation_pixels": 10503,
+          "contrast_disk_pixels": 159861
+        }
+      }
+    },
+    {
+      "filename": "20151105133734Ch.jpeg",
+      "annotated_pixels": 6870,
+      "disk_pixels": 2550874,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 6683,
+          "contrast_annotation_pixels": 6683,
+          "contrast_disk_pixels": 143678
+        }
+      }
+    },
+    {
+      "filename": "20151118172314Mh.jpeg",
+      "annotated_pixels": 13859,
+      "disk_pixels": 2550972,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 13859,
+          "contrast_annotation_pixels": 13859,
+          "contrast_disk_pixels": 301446
+        }
+      }
+    },
+    {
+      "filename": "20151119133734Ch.jpeg",
+      "annotated_pixels": 41645,
+      "disk_pixels": 2545634,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 41638,
+          "contrast_annotation_pixels": 41638,
+          "contrast_disk_pixels": 367387
+        }
+      }
+    },
+    {
+      "filename": "20151128133714Th.jpeg",
+      "annotated_pixels": 3882,
+      "disk_pixels": 2555662,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 3882,
+          "contrast_annotation_pixels": 3882,
+          "contrast_disk_pixels": 156890
+        }
+      }
+    },
+    {
+      "filename": "20151219133734Ch.jpeg",
+      "annotated_pixels": 11903,
+      "disk_pixels": 2547929,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 11903,
+          "contrast_annotation_pixels": 11903,
+          "contrast_disk_pixels": 218073
+        }
+      }
+    },
+    {
+      "filename": "20151224133734Ch.jpeg",
+      "annotated_pixels": 11086,
+      "disk_pixels": 2546851,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 10986,
+          "contrast_annotation_pixels": 10986,
+          "contrast_disk_pixels": 295028
+        }
+      }
+    },
+    {
+      "filename": "20160103133734Ch.jpeg",
+      "annotated_pixels": 13207,
+      "disk_pixels": 2550121,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 12792,
+          "contrast_annotation_pixels": 12792,
+          "contrast_disk_pixels": 167355
+        }
+      }
+    },
+    {
+      "filename": "20160125154854Bh.jpeg",
+      "annotated_pixels": 29377,
+      "disk_pixels": 2550855,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 29068,
+          "contrast_annotation_pixels": 29068,
+          "contrast_disk_pixels": 223830
+        }
+      }
+    },
+    {
+      "filename": "20160127225034Lh.jpeg",
+      "annotated_pixels": 33550,
+      "disk_pixels": 2544289,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 33010,
+          "contrast_annotation_pixels": 33010,
+          "contrast_disk_pixels": 271572
+        }
+      }
+    },
+    {
+      "filename": "20160315133714Th.jpeg",
+      "annotated_pixels": 14008,
+      "disk_pixels": 2525706,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 14008,
+          "contrast_annotation_pixels": 14008,
+          "contrast_disk_pixels": 122900
+        }
+      }
+    },
+    {
+      "filename": "20160703133714Th.jpeg",
+      "annotated_pixels": 65503,
+      "disk_pixels": 2508389,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 65503,
+          "contrast_annotation_pixels": 65503,
+          "contrast_disk_pixels": 215763
+        }
+      }
+    },
+    {
+      "filename": "20160925165814Mh.jpeg",
+      "annotated_pixels": 19356,
+      "disk_pixels": 2552905,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 19356,
+          "contrast_annotation_pixels": 19356,
+          "contrast_disk_pixels": 210090
+        }
+      }
+    },
+    {
+      "filename": "20161129022454Uh.jpeg",
+      "annotated_pixels": 44543,
+      "disk_pixels": 2561389,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 44211,
+          "contrast_annotation_pixels": 44211,
+          "contrast_disk_pixels": 221353
+        }
+      }
+    },
+    {
+      "filename": "20161205133714Th.jpeg",
+      "annotated_pixels": 26115,
+      "disk_pixels": 2543120,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 26115,
+          "contrast_annotation_pixels": 26115,
+          "contrast_disk_pixels": 117922
+        }
+      }
+    },
+    {
+      "filename": "20161217133734Ch.jpeg",
+      "annotated_pixels": 5028,
+      "disk_pixels": 2554953,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 5028,
+          "contrast_annotation_pixels": 5028,
+          "contrast_disk_pixels": 73310
+        }
+      }
+    },
+    {
+      "filename": "20161222133714Th.jpeg",
+      "annotated_pixels": 13194,
+      "disk_pixels": 2530898,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 12429,
+          "contrast_annotation_pixels": 12429,
+          "contrast_disk_pixels": 95742
+        }
+      }
+    },
+    {
+      "filename": "20161229133734Ch.jpeg",
+      "annotated_pixels": 9522,
+      "disk_pixels": 2546218,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 8680,
+          "contrast_annotation_pixels": 8680,
+          "contrast_disk_pixels": 191895
+        }
+      }
+    },
+    {
+      "filename": "20170218173710Mh.jpeg",
+      "annotated_pixels": 30703,
+      "disk_pixels": 2559249,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 28385,
+          "contrast_annotation_pixels": 28385,
+          "contrast_disk_pixels": 165009
+        }
+      }
+    },
+    {
+      "filename": "20170310133730Ch.jpeg",
+      "annotated_pixels": 5076,
+      "disk_pixels": 2544646,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 5076,
+          "contrast_annotation_pixels": 5076,
+          "contrast_disk_pixels": 101534
+        }
+      }
+    },
+    {
+      "filename": "20170408133710Th.jpeg",
+      "annotated_pixels": 2959,
+      "disk_pixels": 2505837,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 2959,
+          "contrast_annotation_pixels": 2959,
+          "contrast_disk_pixels": 44101
+        }
+      }
+    },
+    {
+      "filename": "20170502233130Lh.jpeg",
+      "annotated_pixels": 6360,
+      "disk_pixels": 2545127,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 6360,
+          "contrast_annotation_pixels": 6360,
+          "contrast_disk_pixels": 55595
+        }
+      }
+    },
+    {
+      "filename": "20170609133710Th.jpeg",
+      "annotated_pixels": 19589,
+      "disk_pixels": 2510656,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 18892,
+          "contrast_annotation_pixels": 18892,
+          "contrast_disk_pixels": 69156
+        }
+      }
+    },
+    {
+      "filename": "20170702133730Ch.jpeg",
+      "annotated_pixels": 6840,
+      "disk_pixels": 2547006,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 6840,
+          "contrast_annotation_pixels": 6840,
+          "contrast_disk_pixels": 100108
+        }
+      }
+    },
+    {
+      "filename": "20170719235330Lh.jpeg",
+      "annotated_pixels": 3378,
+      "disk_pixels": 2547355,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 3280,
+          "contrast_annotation_pixels": 3280,
+          "contrast_disk_pixels": 91671
+        }
+      }
+    },
+    {
+      "filename": "20171106171510Mh.jpeg",
+      "annotated_pixels": 7589,
+      "disk_pixels": 2554520,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 7589,
+          "contrast_annotation_pixels": 7589,
+          "contrast_disk_pixels": 71573
+        }
+      }
+    },
+    {
+      "filename": "20180202130330Ch.jpeg",
+      "annotated_pixels": 12728,
+      "disk_pixels": 2547333,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 12726,
+          "contrast_annotation_pixels": 12726,
+          "contrast_disk_pixels": 78670
+        }
+      }
+    },
+    {
+      "filename": "20180309000910Mh.jpeg",
+      "annotated_pixels": 4392,
+      "disk_pixels": 2516619,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 3411,
+          "contrast_annotation_pixels": 3411,
+          "contrast_disk_pixels": 41336
+        }
+      }
+    },
+    {
+      "filename": "20180710031950Uh.jpeg",
+      "annotated_pixels": 489,
+      "disk_pixels": 2555521,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 489,
+          "contrast_annotation_pixels": 489,
+          "contrast_disk_pixels": 15791
+        }
+      }
+    },
+    {
+      "filename": "20180801232450Bh.jpeg",
+      "annotated_pixels": 1000,
+      "disk_pixels": 2548312,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 0,
+          "contrast_annotation_pixels": 0,
+          "contrast_disk_pixels": 12026
+        }
+      }
+    },
+    {
+      "filename": "20180804234530Lh.jpeg",
+      "annotated_pixels": 8839,
+      "disk_pixels": 2546178,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 8839,
+          "contrast_annotation_pixels": 8839,
+          "contrast_disk_pixels": 29687
+        }
+      }
+    },
+    {
+      "filename": "20200110073230Lh.jpeg",
+      "annotated_pixels": 7901,
+      "disk_pixels": 2536739,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 7876,
+          "contrast_annotation_pixels": 7876,
+          "contrast_disk_pixels": 51432
+        }
+      }
+    },
+    {
+      "filename": "20200114073230Lh.jpeg",
+      "annotated_pixels": 3831,
+      "disk_pixels": 2554127,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 3831,
+          "contrast_annotation_pixels": 3831,
+          "contrast_disk_pixels": 56237
+        }
+      }
+    },
+    {
+      "filename": "20200116073250Uh.jpeg",
+      "annotated_pixels": 4208,
+      "disk_pixels": 2550480,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 3380,
+          "contrast_annotation_pixels": 3380,
+          "contrast_disk_pixels": 28343
+        }
+      }
+    },
+    {
+      "filename": "20201227202710Mh.jpeg",
+      "annotated_pixels": 8396,
+      "disk_pixels": 2552479,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 8129,
+          "contrast_annotation_pixels": 8129,
+          "contrast_disk_pixels": 102130
+        }
+      }
+    },
+    {
+      "filename": "20210621133650Bh.jpeg",
+      "annotated_pixels": 3711,
+      "disk_pixels": 2543271,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 3711,
+          "contrast_annotation_pixels": 3711,
+          "contrast_disk_pixels": 68716
+        }
+      }
+    },
+    {
+      "filename": "20210812044930Lh.jpeg",
+      "annotated_pixels": 1369,
+      "disk_pixels": 2539627,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 1119,
+          "contrast_annotation_pixels": 1119,
+          "contrast_disk_pixels": 59685
+        }
+      }
+    },
+    {
+      "filename": "20211119103130Ch.jpeg",
+      "annotated_pixels": 8189,
+      "disk_pixels": 2546802,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 7786,
+          "contrast_annotation_pixels": 7786,
+          "contrast_disk_pixels": 123213
+        }
+      }
+    },
+    {
+      "filename": "20211231223430Lh.jpeg",
+      "annotated_pixels": 7466,
+      "disk_pixels": 2542205,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 7466,
+          "contrast_annotation_pixels": 7466,
+          "contrast_disk_pixels": 100565
+        }
+      }
+    },
+    {
+      "filename": "20220718185352Mh.jpeg",
+      "annotated_pixels": 19365,
+      "disk_pixels": 2551542,
+      "results": {
+        "32": {
+          "covered_annotation_pixels": 19365,
+          "contrast_annotation_pixels": 19365,
+          "contrast_disk_pixels": 289475
+        }
+      }
+    }
+  ],
+  "seconds": 37.411022300017066
+}

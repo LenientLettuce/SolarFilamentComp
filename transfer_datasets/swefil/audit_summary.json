@@ -1,0 +1,53 @@
+{
+  "swefil_revision": "bc818c69a79266ad0fa91a539359485af57967cf",
+  "dataverse_sha256": "6f0cbe45e12d8e7a49847664fe9c9ab9d8ddd4efd9019af907af8e01db585bb6",
+  "mask_counts": {
+    "swefil_train": 1387,
+    "swefil_test": 283,
+    "kaggle_train": 8199,
+    "kaggle_test": 2045
+  },
+  "kaggle_observations": {
+    "train": 707,
+    "test": 180
+  },
+  "kaggle_test_with_dataverse_records": 180,
+  "kaggle_test_without_dataverse_records": [],
+  "skipped_masks": {
+    "swefil_train": [],
+    "swefil_test": [],
+    "kaggle_train": [],
+    "kaggle_test": []
+  },
+  "identical_observation_ids": [],
+  "identical_decoded_processed_jpegs": [],
+  "identical_decoded_raw_jpegs": [],
+  "max_disk_fit_median_residual_pixels_at_1024": 1.6291338445573729,
+  "comparison_window_days": 62,
+  "minimum_mu": 0.22,
+  "tolerance_pixels_at_1024": 8,
+  "models": {
+    "howard": [
+      2.894,
+      -0.428,
+      -0.37
+    ],
+    "snodgrass": [
+      2.851,
+      -0.343,
+      -0.474
+    ],
+    "rigid": [
+      2.86533,
+      0.0,
+      0.0
+    ]
+  },
+  "comparisons": {
+    "train_observation_pairs_in_window": 2785,
+    "test_observation_pairs_in_window": 745
+  },
+  "exported_mask_pairs": 4626,
+  "swefil_train_gap90_observations": 36,
+  "swefil_train_gap90_masks": 410
+}

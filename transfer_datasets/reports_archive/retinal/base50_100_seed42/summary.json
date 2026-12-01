@@ -1,0 +1,60 @@
+{
+  "dataset": "FIVES retinal vessels, official test split",
+  "images": 100,
+  "empty_gt_after_resize": 0,
+  "independent_component_counts_verified": true,
+  "plain": {
+    "pixel": {
+      "iou": 0.01607367271678444,
+      "precision": 0.15284852284303738,
+      "recall": 0.01764567520377792,
+      "false_positive_rate": 0.007075568948263031,
+      "tp": 7802,
+      "fp": 43242,
+      "fn": 434346,
+      "tn": 6068210
+    },
+    "component_proxy": {
+      "pq": 0.0,
+      "sq": 0.0,
+      "rq": 0.0,
+      "precision": 0.0,
+      "recall": 0.0,
+      "tp": 0,
+      "fp": 67,
+      "fn": 5851,
+      "one_to_many": 12,
+      "many_to_one": 16,
+      "matched_ious": []
+    },
+    "mean_image_iou": 0.01156544696411289,
+    "positive_component_pq_images": 0
+  },
+  "solar_noise": {
+    "pixel": {
+      "iou": 0.014270393965730323,
+      "precision": 0.10736513744957182,
+      "recall": 0.016191411020744187,
+      "false_positive_rate": 0.009739093099315841,
+      "tp": 7159,
+      "fp": 59520,
+      "fn": 434989,
+      "tn": 6051932
+    },
+    "component_proxy": {
+      "pq": 0.0,
+      "sq": 0.0,
+      "rq": 0.0,
+      "precision": 0.0,
+      "recall": 0.0,
+      "tp": 0,
+      "fp": 74,
+      "fn": 5851,
+      "one_to_many": 13,
+      "many_to_one": 21,
+      "matched_ious": []
+    },
+    "mean_image_iou": 0.010126190947188387,
+    "positive_component_pq_images": 0
+  }
+}

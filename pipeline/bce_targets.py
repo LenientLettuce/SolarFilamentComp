@@ -46,9 +46,10 @@ def bce_cache_path(hard_cache_path, mode=DISPUTED_BCE_TARGETS):
     return path.with_name(f"{path.stem}.{mode}.sqlite3")
 
 
-def build_bce_cache(hard_cache_path, prepared_annotations, fitting_files, mode=DISPUTED_BCE_TARGETS):
+def build_bce_cache(hard_cache_path, prepared_annotations, fitting_files, mode=DISPUTED_BCE_TARGETS,
+                    *, output_path=None):
     """Build targets once per hard-cache identity, committing the sidecar atomically."""
-    path = bce_cache_path(hard_cache_path, mode)
+    path = Path(output_path) if output_path is not None else bce_cache_path(hard_cache_path, mode)
     with closing(sqlite3.connect(path, timeout=600)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         if connection.execute("PRAGMA user_version").fetchone()[0] == 1:

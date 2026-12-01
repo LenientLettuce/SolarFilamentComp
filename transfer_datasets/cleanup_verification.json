@@ -1,0 +1,14 @@
+{
+  "baseline_load_and_native_solar_crop_inference": "passed",
+  "model_epoch": 17,
+  "output_shape": [
+    1,
+    1,
+    256,
+    256
+  ],
+  "all_output_finite": true,
+  "baseline_sha256_unchanged": true,
+  "original_solar_annotation_sha256_unchanged": true,
+  "all_manifest_targets_absent": true
+}

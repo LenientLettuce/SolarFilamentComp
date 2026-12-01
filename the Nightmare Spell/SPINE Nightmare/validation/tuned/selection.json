@@ -1,0 +1,54 @@
+{
+  "expert_config": {
+    "base": {
+      "threshold": 0.3,
+      "min_area": 100,
+      "bridge": {
+        "enabled": false,
+        "low_threshold": 0.25,
+        "max_gap": 12,
+        "seed_min_area": 100,
+        "bridge_radius": 2,
+        "path_box_margin": 20
+      }
+    },
+    "small": {
+      "threshold": 0.25,
+      "min_area": 100,
+      "bridge": {
+        "enabled": true,
+        "low_threshold": 0.2,
+        "max_gap": 12,
+        "seed_min_area": 100,
+        "bridge_radius": 2,
+        "path_box_margin": 20
+      }
+    },
+    "large": {
+      "threshold": 0.35,
+      "min_area": 100,
+      "bridge": {
+        "enabled": true,
+        "low_threshold": 0.2,
+        "max_gap": 24,
+        "seed_min_area": 100,
+        "bridge_radius": 2,
+        "path_box_margin": 20
+      }
+    }
+  },
+  "selector": {
+    "cutoff": 0.3125,
+    "edit_margin": null
+  },
+  "calibration": {
+    "pq": 0.4218594471749883,
+    "sq": 0.6812854784017124,
+    "rq": 0.6192109777015438,
+    "tp": 361,
+    "fp": 167,
+    "fn": 277,
+    "precision": 0.6837121212121212,
+    "recall": 0.5658307210031348
+  }
+}

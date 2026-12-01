@@ -1,0 +1,7 @@
+{
+  "images": 100,
+  "variants": 2,
+  "saved_pixel_counts_independently_verified": true,
+  "binary_threshold": ">=0.5, matching existing instance postprocessing",
+  "component_counts_independently_verified": true
+}

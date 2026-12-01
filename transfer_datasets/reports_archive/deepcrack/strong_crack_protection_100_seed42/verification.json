@@ -1,0 +1,15 @@
+{
+  "images": 100,
+  "variants": {
+    "strong_uniform": {
+      "saved_pixel_counts_verified": true,
+      "independent_component_counts_verified": true
+    },
+    "strong_crack25": {
+      "saved_pixel_counts_verified": true,
+      "independent_component_counts_verified": true
+    }
+  },
+  "crack_weight_verified": 0.25,
+  "unprotected_background_identical": true
+}

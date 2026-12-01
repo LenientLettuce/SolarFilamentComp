@@ -1,0 +1,7 @@
+__pycache__/
+data/
+compiler_cache/
+triton_cache/
+logs/
+results/*.trace.json
+results/*.experimental.pth

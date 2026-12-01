@@ -1,0 +1,826 @@
+{
+  "images": 100,
+  "same_deepcrack_cohort": "D:\\Habib\\6.5th Sem\\Kaggle\\Solar\\SolarFilamentComp\\transfer_datasets\\deepcrack\\pairs.json",
+  "source_inputs": "D:\\Habib\\6.5th Sem\\Kaggle\\Solar\\SolarFilamentComp\\transfer_datasets\\deepcrack\\strong_crack_protection_100_seed42\\strong_crack25",
+  "checkpoint_sha256": "f191cefd2e6e30635c8ba29d718607d2c68453f14062a3bda19fbd614d9e8735",
+  "training": false,
+  "device": "cuda",
+  "preprocessing": "Previously generated GT-assisted strong solar texture with25% crack texture; monotonic whole-image histogram matching to solar reference",
+  "reference_selection": "100 distinct solar training files; seed20261120; random annotated filament-centered native256px crops; no validation references",
+  "reference_note": "References differ from five-image preview, which used five solar validation crops",
+  "image_size": [
+    256,
+    256
+  ],
+  "input_normalization": "/255",
+  "threshold": 0.5,
+  "min_area": 0,
+  "tta": false,
+  "bridge": false,
+  "metric": "organizer_notebook_all_pairs_iou_gt_0.5_float32_v1",
+  "pq_caveat": "8-connected semantic-GT components as proxy instances",
+  "label_assisted": true,
+  "caveat": "Ground truth influenced prior texture attenuation; diagnostic constructed-image scores, not independent generalization",
+  "references": [
+    {
+      "file": "20161109171714Mh.jpeg",
+      "annotation_id": "42e0abed-4fff-4270-bb78-519718ff2257",
+      "crop_xy": [
+        1363,
+        363
+      ]
+    },
+    {
+      "file": "20180825205030Ch.jpeg",
+      "annotation_id": "161c72ba-916f-4e84-a72d-2042c573ca86",
+      "crop_xy": [
+        1382,
+        1016
+      ]
+    },
+    {
+      "file": "20160110133714Th.jpeg",
+      "annotation_id": "bf76277e-641b-4408-8165-02197ea5c53b",
+      "crop_xy": [
+        544,
+        622
+      ]
+    },
+    {
+      "file": "20141007224934Lh.jpeg",
+      "annotation_id": "bbb1d763-1a48-4b93-bad5-ed493716801e",
+      "crop_xy": [
+        938,
+        471
+      ]
+    },
+    {
+      "file": "20131109222434Lh.jpeg",
+      "annotation_id": "7e784279-2113-451d-b1d8-8cc3b7f09dae",
+      "crop_xy": [
+        777,
+        1325
+      ]
+    },
+    {
+      "file": "20121113103634Ch.jpeg",
+      "annotation_id": "e8f8a6b9-9c95-4770-94d4-6759baf83c91",
+      "crop_xy": [
+        382,
+        784
+      ]
+    },
+    {
+      "file": "20160604163414Mh.jpeg",
+      "annotation_id": "cc54bd42-a60f-4c4a-a84e-ef47f3d0caa2",
+      "crop_xy": [
+        579,
+        1098
+      ]
+    },
+    {
+      "file": "20120703070814Th.jpeg",
+      "annotation_id": "8630dae2-76dc-481c-9290-817ee979783c",
+      "crop_xy": [
+        1186,
+        1370
+      ]
+    },
+    {
+      "file": "20160629133714Th.jpeg",
+      "annotation_id": "b592c018-dd11-479a-815d-321e8b407321",
+      "crop_xy": [
+        588,
+        651
+      ]
+    },
+    {
+      "file": "20121024164714Mh.jpeg",
+      "annotation_id": "d50b952b-e834-48c3-b85d-658bc78515e1",
+      "crop_xy": [
+        863,
+        1209
+      ]
+    },
+    {
+      "file": "20120913165314Mh.jpeg",
+      "annotation_id": "4e90bacd-eb75-4071-965d-c39562022611",
+      "crop_xy": [
+        1221,
+        708
+      ]
+    },
+    {
+      "file": "20141106195854Bh.jpeg",
+      "annotation_id": "387c1a70-539d-4b08-b280-4abdc40e5985",
+      "crop_xy": [
+        1538,
+        1384
+      ]
+    },
+    {
+      "file": "20131116185334Ch.jpeg",
+      "annotation_id": "de09ab47-a8d1-42bc-94d7-3957ddd9c356",
+      "crop_xy": [
+        609,
+        532
+      ]
+    },
+    {
+      "file": "20170411013550Uh.jpeg",
+      "annotation_id": "0033ac4e-9782-4a47-ba4e-d32cc4ab6ec1",
+      "crop_xy": [
+        1410,
+        1258
+      ]
+    },
+    {
+      "file": "20150926111934Ch.jpeg",
+      "annotation_id": "2e727360-f70b-4803-99e2-70f35708e763",
+      "crop_xy": [
+        939,
+        946
+      ]
+    },
+    {
+      "file": "20150305081954Uh.jpeg",
+      "annotation_id": "90f9029f-6e23-476a-9b7d-7dd187826c67",
+      "crop_xy": [
+        209,
+        1197
+      ]
+    },
+    {
+      "file": "20130225171214Mh.jpeg",
+      "annotation_id": "944d7309-8407-4938-a142-7e208f0bd5f7",
+      "crop_xy": [
+        522,
+        564
+      ]
+    },
+    {
+      "file": "20141013195854Bh.jpeg",
+      "annotation_id": "5c93301e-d754-40ba-a084-b7187e17d6bd",
+      "crop_xy": [
+        1389,
+        1282
+      ]
+    },
+    {
+      "file": "20120323144054Bh.jpeg",
+      "annotation_id": "54a0a095-f3b9-4164-8018-db90b95f14d3",
+      "crop_xy": [
+        528,
+        297
+      ]
+    },
+    {
+      "file": "20210728164530Mh.jpeg",
+      "annotation_id": "9a018d02-425b-4cd2-abb6-e89d6cef1267",
+      "crop_xy": [
+        620,
+        1409
+      ]
+    },
+    {
+      "file": "20111011112054Uh.jpeg",
+      "annotation_id": "9c59c422-56dc-46e5-a85b-a0cfd19dd106",
+      "crop_xy": [
+        480,
+        575
+      ]
+    },
+    {
+      "file": "20120810121634Ch.jpeg",
+      "annotation_id": "f29705ab-6fad-45ca-9a5d-f1902815fa57",
+      "crop_xy": [
+        1517,
+        485
+      ]
+    },
+    {
+      "file": "20150610082014Th.jpeg",
+      "annotation_id": "36ca960a-71fb-4c97-8436-df362dd7f634",
+      "crop_xy": [
+        696,
+        1136
+      ]
+    },
+    {
+      "file": "20160326143654Bh.jpeg",
+      "annotation_id": "f6f9ba4a-9bcf-4d6d-85e0-8c59d612698b",
+      "crop_xy": [
+        864,
+        1508
+      ]
+    },
+    {
+      "file": "20150927111834Ch.jpeg",
+      "annotation_id": "6e16ce61-2b11-4e25-8996-f22d796a9cfc",
+      "crop_xy": [
+        457,
+        1297
+      ]
+    },
+    {
+      "file": "20141225024354Uh.jpeg",
+      "annotation_id": "ae110193-a8a3-44d3-ac3c-b874945baad7",
+      "crop_xy": [
+        1275,
+        984
+      ]
+    },
+    {
+      "file": "20151128222134Lh.jpeg",
+      "annotation_id": "ab7249cf-16d2-4386-9844-0e55b866f81e",
+      "crop_xy": [
+        1099,
+        710
+      ]
+    },
+    {
+      "file": "20150919165814Mh.jpeg",
+      "annotation_id": "b9833680-1dda-4fd4-9bf6-4ac2adc3c658",
+      "crop_xy": [
+        442,
+        422
+      ]
+    },
+    {
+      "file": "20210331231510Mh.jpeg",
+      "annotation_id": "d46d13ad-4a2b-4c3a-a556-0061f71b0dfa",
+      "crop_xy": [
+        903,
+        1489
+      ]
+    },
+    {
+      "file": "20110322005814Mh.jpeg",
+      "annotation_id": "8f613666-436f-443a-b7e3-a5e9895688c6",
+      "crop_xy": [
+        829,
+        1156
+      ]
+    },
+    {
+      "file": "20140321195814Mh.jpeg",
+      "annotation_id": "d3396dd2-db9e-4f0a-8787-925c0d685e6f",
+      "crop_xy": [
+        1499,
+        1365
+      ]
+    },
+    {
+      "file": "20150629161614Mh.jpeg",
+      "annotation_id": "0db1084e-1188-4e35-b944-9f98b994ac0c",
+      "crop_xy": [
+        1435,
+        1336
+      ]
+    },
+    {
+      "file": "20140127180134Ch.jpeg",
+      "annotation_id": "d6db6618-8619-4b71-8dbd-95d717d07348",
+      "crop_xy": [
+        293,
+        1219
+      ]
+    },
+    {
+      "file": "20160831133714Th.jpeg",
+      "annotation_id": "f6a116fa-4dd2-4e58-a61d-70d0fe8d53c3",
+      "crop_xy": [
+        174,
+        653
+      ]
+    },
+    {
+      "file": "20171011224130Lh.jpeg",
+      "annotation_id": "e31abff9-791d-4863-a97e-9a1e50d047db",
+      "crop_xy": [
+        550,
+        604
+      ]
+    },
+    {
+      "file": "20111018063134Lh.jpeg",
+      "annotation_id": "50aeca5c-20a6-4428-beba-5947355395d6",
+      "crop_xy": [
+        1248,
+        449
+      ]
+    },
+    {
+      "file": "20160619133714Th.jpeg",
+      "annotation_id": "d946302d-2797-4d61-b345-98d97dda528a",
+      "crop_xy": [
+        412,
+        879
+      ]
+    },
+    {
+      "file": "20210815140550Bh.jpeg",
+      "annotation_id": "d0b42085-ea4c-49f2-94bc-938b7bda2dda",
+      "crop_xy": [
+        1177,
+        555
+      ]
+    },
+    {
+      "file": "20110803164914Mh.jpeg",
+      "annotation_id": "828e7439-07c4-4fde-8baa-36a9402b15c3",
+      "crop_xy": [
+        1344,
+        1429
+      ]
+    },
+    {
+      "file": "20180923112330Ch.jpeg",
+      "annotation_id": "ec83afff-600d-42b4-b264-ecfca6d7d348",
+      "crop_xy": [
+        351,
+        307
+      ]
+    },
+    {
+      "file": "20141225172214Mh.jpeg",
+      "annotation_id": "8f832ddf-46e8-4a6b-992f-e92da2fdde2c",
+      "crop_xy": [
+        937,
+        805
+      ]
+    },
+    {
+      "file": "20170726235030Lh.jpeg",
+      "annotation_id": "c5756b03-7a15-4f55-bb48-d54113954dfe",
+      "crop_xy": [
+        1375,
+        458
+      ]
+    },
+    {
+      "file": "20170217165250Bh.jpeg",
+      "annotation_id": "1f56181e-7b1a-4c6e-9769-51b8eca35220",
+      "crop_xy": [
+        1321,
+        1524
+      ]
+    },
+    {
+      "file": "20170722235230Lh.jpeg",
+      "annotation_id": "25b634de-8713-4b03-8407-d37ae3def938",
+      "crop_xy": [
+        697,
+        965
+      ]
+    },
+    {
+      "file": "20151228024254Uh.jpeg",
+      "annotation_id": "6696c47d-95d2-4246-9168-9400f1750ac8",
+      "crop_xy": [
+        1598,
+        700
+      ]
+    },
+    {
+      "file": "20140725195814Mh.jpeg",
+      "annotation_id": "4f4dea58-3df7-4b8c-b0aa-dfa13e82a21f",
+      "crop_xy": [
+        599,
+        712
+      ]
+    },
+    {
+      "file": "20160327170714Mh.jpeg",
+      "annotation_id": "0ef2b46b-1968-4d93-96d6-bfc786b04baa",
+      "crop_xy": [
+        553,
+        1275
+      ]
+    },
+    {
+      "file": "20151019223534Lh.jpeg",
+      "annotation_id": "0645deab-2111-4541-9f88-61a81dab8fe7",
+      "crop_xy": [
+        1260,
+        590
+      ]
+    },
+    {
+      "file": "20110123174914Mh.jpeg",
+      "annotation_id": "94a9c2f2-27ae-464e-ae2e-25ad60e8f130",
+      "crop_xy": [
+        1578,
+        705
+      ]
+    },
+    {
+      "file": "20181024232430Lh.jpeg",
+      "annotation_id": "5faf1bfe-aa7c-4ba2-b5cd-232ce803ced5",
+      "crop_xy": [
+        416,
+        301
+      ]
+    },
+    {
+      "file": "20110621063134Lh.jpeg",
+      "annotation_id": "23f30ac9-83b7-4d27-9706-08419441e2d5",
+      "crop_xy": [
+        984,
+        752
+      ]
+    },
+    {
+      "file": "20141027224834Lh.jpeg",
+      "annotation_id": "a226be99-ef9b-46d9-ad6b-9676d9457c28",
+      "crop_xy": [
+        319,
+        922
+      ]
+    },
+    {
+      "file": "20220328143550Bh.jpeg",
+      "annotation_id": "95d3d414-b1ef-4b14-9bf5-c838274c1fe5",
+      "crop_xy": [
+        237,
+        1171
+      ]
+    },
+    {
+      "file": "20131017185334Ch.jpeg",
+      "annotation_id": "1d3ff2c3-34a7-4b30-a84d-b310d61b40d8",
+      "crop_xy": [
+        1448,
+        996
+      ]
+    },
+    {
+      "file": "20130423072414Th.jpeg",
+      "annotation_id": "c1b26949-a9e0-4b08-9e43-c1c930503eb8",
+      "crop_xy": [
+        624,
+        489
+      ]
+    },
+    {
+      "file": "20111201063154Uh.jpeg",
+      "annotation_id": "373a347c-e8bf-4920-a33b-a178e1b4d6d8",
+      "crop_xy": [
+        1531,
+        662
+      ]
+    },
+    {
+      "file": "20130221063134Lh.jpeg",
+      "annotation_id": "c961bc5b-8ffe-4ecf-8aae-aafab959a561",
+      "crop_xy": [
+        689,
+        434
+      ]
+    },
+    {
+      "file": "20150225171114Mh.jpeg",
+      "annotation_id": "20a92d7f-1df1-4724-8fd8-0c1de03d247a",
+      "crop_xy": [
+        642,
+        1150
+      ]
+    },
+    {
+      "file": "20140821195834Ch.jpeg",
+      "annotation_id": "d694726a-ec0f-4442-b373-bc3c90b6000e",
+      "crop_xy": [
+        853,
+        792
+      ]
+    },
+    {
+      "file": "20150330081954Uh.jpeg",
+      "annotation_id": "568d21d5-7857-4e27-921d-ed99336dc220",
+      "crop_xy": [
+        316,
+        809
+      ]
+    },
+    {
+      "file": "20160726135354Bh.jpeg",
+      "annotation_id": "607ed92e-b503-46bf-9c31-34501bf022e8",
+      "crop_xy": [
+        180,
+        658
+      ]
+    },
+    {
+      "file": "20121007131134Ch.jpeg",
+      "annotation_id": "a2de824c-27a0-4dde-a294-ccee0f5571fb",
+      "crop_xy": [
+        1257,
+        1357
+      ]
+    },
+    {
+      "file": "20110429135554Bh.jpeg",
+      "annotation_id": "3407eee9-5136-41e6-b4c3-67f0220797f5",
+      "crop_xy": [
+        1445,
+        575
+      ]
+    },
+    {
+      "file": "20110815140454Bh.jpeg",
+      "annotation_id": "5b3dc871-c8d5-4ae9-a107-62a937d0894f",
+      "crop_xy": [
+        572,
+        436
+      ]
+    },
+    {
+      "file": "20171014133730Ch.jpeg",
+      "annotation_id": "e8a69a19-112c-45ec-9179-ac4364773908",
+      "crop_xy": [
+        1508,
+        680
+      ]
+    },
+    {
+      "file": "20160213153054Bh.jpeg",
+      "annotation_id": "e35ffc06-5c48-424f-9acb-4e218950d58c",
+      "crop_xy": [
+        1463,
+        647
+      ]
+    },
+    {
+      "file": "20140501195814Mh.jpeg",
+      "annotation_id": "ecc91ee0-2ca1-4b8c-a62f-c5ae7debbd77",
+      "crop_xy": [
+        1346,
+        1072
+      ]
+    },
+    {
+      "file": "20121006063534Lh.jpeg",
+      "annotation_id": "b91bd0cb-3dae-4452-b203-12d048ff967d",
+      "crop_xy": [
+        594,
+        645
+      ]
+    },
+    {
+      "file": "20110220082634Lh.jpeg",
+      "annotation_id": "36642bd6-bdd5-4802-9fe9-c9eab49418fe",
+      "crop_xy": [
+        1220,
+        338
+      ]
+    },
+    {
+      "file": "20121109103634Ch.jpeg",
+      "annotation_id": "78834018-19de-461b-b2f8-260c99e78506",
+      "crop_xy": [
+        497,
+        1293
+      ]
+    },
+    {
+      "file": "20150614162514Mh.jpeg",
+      "annotation_id": "3c267a71-406a-405c-bf95-e013076675b1",
+      "crop_xy": [
+        672,
+        546
+      ]
+    },
+    {
+      "file": "20110617063134Lh.jpeg",
+      "annotation_id": "6298addd-ef5a-4851-9e80-6da14a57a7f3",
+      "crop_xy": [
+        815,
+        354
+      ]
+    },
+    {
+      "file": "20120313063154Uh.jpeg",
+      "annotation_id": "2b26ab41-528d-4656-a4e7-e6435a7cde18",
+      "crop_xy": [
+        973,
+        590
+      ]
+    },
+    {
+      "file": "20150820152254Bh.jpeg",
+      "annotation_id": "6048941c-71c8-499a-a543-ac05ad1d5621",
+      "crop_xy": [
+        955,
+        525
+      ]
+    },
+    {
+      "file": "20110211084114Th.jpeg",
+      "annotation_id": "4b7b9b8d-0694-4a97-b1b4-2db98cc872b6",
+      "crop_xy": [
+        962,
+        180
+      ]
+    },
+    {
+      "file": "20170310173450Bh.jpeg",
+      "annotation_id": "dc5e80c3-903f-40de-bc8b-c5042b81b348",
+      "crop_xy": [
+        375,
+        932
+      ]
+    },
+    {
+      "file": "20110623063134Lh.jpeg",
+      "annotation_id": "4b15dbf7-1d8c-4678-af7d-2a9a81cc0a4a",
+      "crop_xy": [
+        1330,
+        759
+      ]
+    },
+    {
+      "file": "20110523063154Uh.jpeg",
+      "annotation_id": "161bd1d3-bf56-4670-a881-89029104471b",
+      "crop_xy": [
+        301,
+        1408
+      ]
+    },
+    {
+      "file": "20170117175014Mh.jpeg",
+      "annotation_id": "4f546e6c-b2eb-49b8-8395-a90216e13246",
+      "crop_xy": [
+        512,
+        354
+      ]
+    },
+    {
+      "file": "20121030150354Bh.jpeg",
+      "annotation_id": "1a817f86-268d-43de-b135-569fa1199c4e",
+      "crop_xy": [
+        1221,
+        1513
+      ]
+    },
+    {
+      "file": "20130810121534Ch.jpeg",
+      "annotation_id": "cb9390de-5833-470d-b8be-182846878e70",
+      "crop_xy": [
+        407,
+        720
+      ]
+    },
+    {
+      "file": "20120814163114Mh.jpeg",
+      "annotation_id": "ca1ac976-f425-43a2-8f34-b4fa161563cb",
+      "crop_xy": [
+        1194,
+        1341
+      ]
+    },
+    {
+      "file": "20180318020350Uh.jpeg",
+      "annotation_id": "6d4d150f-d0cb-403b-ba32-5c098cf4aec4",
+      "crop_xy": [
+        906,
+        163
+      ]
+    },
+    {
+      "file": "20160526011254Uh.jpeg",
+      "annotation_id": "bbf4dffb-4de8-4fdb-8657-06ce2883142d",
+      "crop_xy": [
+        1165,
+        740
+      ]
+    },
+    {
+      "file": "20141116222234Lh.jpeg",
+      "annotation_id": "f5aece6f-4b6a-4b0c-a2b9-277cb9aaef8b",
+      "crop_xy": [
+        1088,
+        1167
+      ]
+    },
+    {
+      "file": "20130222082914Th.jpeg",
+      "annotation_id": "a26fad63-47fb-404f-ad38-edbb153ddf80",
+      "crop_xy": [
+        887,
+        938
+      ]
+    },
+    {
+      "file": "20110517164514Mh.jpeg",
+      "annotation_id": "d9caa61f-0354-4e32-9317-4b0fa0a88f7e",
+      "crop_xy": [
+        1059,
+        566
+      ]
+    },
+    {
+      "file": "20130609173414Mh.jpeg",
+      "annotation_id": "87199bca-e09c-4556-8b27-1aac11e6d487",
+      "crop_xy": [
+        1194,
+        1261
+      ]
+    },
+    {
+      "file": "20140806195834Ch.jpeg",
+      "annotation_id": "ac250cac-95cc-4489-9f2a-2d1dee38690d",
+      "crop_xy": [
+        543,
+        1358
+      ]
+    },
+    {
+      "file": "20110509121334Ch.jpeg",
+      "annotation_id": "f7f1c829-f1f2-4f57-ab77-470c72d8f02a",
+      "crop_xy": [
+        1285,
+        400
+      ]
+    },
+    {
+      "file": "20111218085014Th.jpeg",
+      "annotation_id": "2eb4f52f-47cc-49f1-bd11-06131ec205c2",
+      "crop_xy": [
+        564,
+        679
+      ]
+    },
+    {
+      "file": "20170107133714Th.jpeg",
+      "annotation_id": "f211bd14-4d5b-4435-8788-622d8725c062",
+      "crop_xy": [
+        455,
+        262
+      ]
+    },
+    {
+      "file": "20111114082314Th.jpeg",
+      "annotation_id": "ab0f91be-5c0c-499c-ae6d-1050cc48e364",
+      "crop_xy": [
+        1352,
+        457
+      ]
+    },
+    {
+      "file": "20170323041730Lh.jpeg",
+      "annotation_id": "db32d8de-cb10-4a29-86a3-ea1eb0cad05e",
+      "crop_xy": [
+        346,
+        546
+      ]
+    },
+    {
+      "file": "20110324082614Th.jpeg",
+      "annotation_id": "49de2f66-c6be-484b-b2ad-479f35296bbe",
+      "crop_xy": [
+        278,
+        1166
+      ]
+    },
+    {
+      "file": "20130630070714Th.jpeg",
+      "annotation_id": "454bfd3e-0d68-49ef-99ee-a20b87b537a7",
+      "crop_xy": [
+        960,
+        709
+      ]
+    },
+    {
+      "file": "20110128174814Mh.jpeg",
+      "annotation_id": "9f62f8d8-ba81-4a9c-80a0-49b697fa16cb",
+      "crop_xy": [
+        259,
+        1243
+      ]
+    },
+    {
+      "file": "20120720085114Th.jpeg",
+      "annotation_id": "295da285-9ddc-4e37-ac8a-d0447d5a35dc",
+      "crop_xy": [
+        1414,
+        345
+      ]
+    },
+    {
+      "file": "20120223152054Bh.jpeg",
+      "annotation_id": "fb74a85c-8b36-4ba1-9226-1df844396bfd",
+      "crop_xy": [
+        963,
+        779
+      ]
+    },
+    {
+      "file": "20140723071614Th.jpeg",
+      "annotation_id": "05bb2ee4-09c9-477f-af7d-cf9c82338da8",
+      "crop_xy": [
+        1632,
+        1166
+      ]
+    }
+  ]
+}
