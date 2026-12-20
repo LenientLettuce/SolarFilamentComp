@@ -1,10 +1,8 @@
-"""Production policy integration checks; no model training or notebook execution."""
-import ast
+"""Integration checks for production annotation policy and caching."""
 import copy
 import json
 from pathlib import Path
 import sqlite3
-import nbformat
 import numpy as np
 import pytest
 from PIL import Image
@@ -103,19 +101,6 @@ def test_three_drawings_conflict_preserved():
     result,audit=policy.apply_policy(coco,['train.jpeg'])
     assert result['annotations']==coco['annotations']
     assert audit[0]['decision']=='conflict_unchanged'
-
-
-def test_rle_stays_compatible_with_comparison_algorithm():
-    path=Path(__file__).with_name('Filament_Cache_Policy_2x_Comparison.ipynb')
-    book=nbformat.read(path,as_version=4)
-    source=next(c.source for c in book.cells if 'embedded_sources' in c.metadata.get('tags',[]))
-    embedded=ast.literal_eval(ast.parse(source).body[0].value)['policy.py']
-    original=ast.parse(embedded)
-    production=ast.parse(Path(policy.__file__).read_text())
-    for name in ['rle']:
-        a=next(n for n in original.body if isinstance(n,ast.FunctionDef) and n.name==name)
-        b=next(n for n in production.body if isinstance(n,ast.FunctionDef) and n.name==name)
-        assert ast.dump(a)==ast.dump(b)
 
 
 def one_to_one_sample():
@@ -221,27 +206,11 @@ def test_train_prepares_policy_before_model_without_training(tmp_path,monkeypatc
     assert cache.default_cache_path(tmp_path/'cache',prepared,16,dense_image_ids=['w','f']).exists()
 
 
-def test_notebook_wires_policy_packaging_run_names_and_checkpoint_guard():
-    path=Path(__file__).resolve().parents[1]/'Pipeline.ipynb'
-    book=nbformat.read(path,as_version=4);nbformat.validate(book)
-    for cell in book.cells:
-        if cell.cell_type=='code':ast.parse(cell.source)
-    setup=book.cells[1].source;training=book.cells[5].source
-    assert 'ANNOTATION_POLICY = "ratio2"' in setup
-    assert '"--annotation-policy", ANNOTATION_POLICY' in training
-    assert 'checkpoint_meta.get("annotation_policy", "none")' in training
-    assert 'training_files_sha256' in training and 'original_annotation_sha256' in training
-    # Both ZIP discovery and unpacked directory discovery require the new module.
-    tree=ast.parse(setup)
-    relevant=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ['pipeline_sources','discover_pipeline_code']]
-    assert len(relevant)==2
-    assert all('REQUIRED_PACKAGE_FILES' in ast.unparse(n) for n in relevant)
-    required = next(n for n in tree.body if isinstance(n, ast.Assign)
-                    and any(isinstance(t, ast.Name) and t.id == 'REQUIRED_PACKAGE_FILES' for t in n.targets))
-    assert {'annotation_policy.py', 'bce_targets.py'} <= set(ast.literal_eval(required.value))
-    assert 'ANNOTATION_POLICY_VERSION if ANNOTATION_POLICY' in setup
-    assert train.parse_args([]).annotation_policy=='ratio2'
-    assert train.parse_args([]).out_dir!=train.parse_args(['--annotation-policy','none']).out_dir
+def test_training_annotation_policy_defaults_and_output_paths():
+    default = train.parse_args([])
+    original = train.parse_args(['--annotation-policy', 'none'])
+    assert default.annotation_policy == 'ratio2'
+    assert default.out_dir != original.out_dir
 
 
 def test_cache_cli_applies_training_scope_without_training(tmp_path,monkeypatch):

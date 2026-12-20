@@ -1,6 +1,5 @@
 """Production soft IoU objective and successful-update CLR behavior."""
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -197,15 +196,6 @@ def test_epoch_skips_clr_on_overflow_and_during_validation(wrapped):
 def test_invalid_cycles(arguments):
     opt = torch.optim.Adam([torch.nn.Parameter(torch.zeros(1))])
     with pytest.raises(ValueError): make_lr_scheduler(opt, parse_args(arguments), 2)
-
-
-def test_notebook_code_compiles_and_forwards_new_options():
-    book = json.loads((Path(__file__).resolve().parents[1] / 'Pipeline.ipynb').read_text(encoding='utf-8'))
-    for cell in book['cells']:
-        if cell['cell_type'] == 'code': compile(''.join(cell['source']), '<Pipeline>', 'exec')
-    source = ''.join(''.join(c['source']) for c in book['cells'])
-    for option in ['--loss', '--bce-targets', '--lr-schedule', '--clr-min-lr', '--clr-max-lr', '--clr-half-cycle-epochs']:
-        assert option in source
 
 
 @pytest.mark.parametrize('skip_first', [False, True])

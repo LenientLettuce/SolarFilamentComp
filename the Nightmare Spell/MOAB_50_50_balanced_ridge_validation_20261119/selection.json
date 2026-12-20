@@ -1,5 +1,0 @@
-{
-  "mixed_model": "primary_only_at_supplement_cutoff",
-  "calibration": {},
-  "reason": "Frozen baseline selector policy; only crop routing changed. No weights, segmentation thresholds, or selector cutoffs refitted; no validation tuning."
-}

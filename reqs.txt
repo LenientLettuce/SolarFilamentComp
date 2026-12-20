@@ -1,7 +1,6 @@
 opencv-python
 matplotlib
 pycocotools
-jupyter
 pillow
 torch
 pandas

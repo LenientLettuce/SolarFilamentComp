@@ -1,9 +1,0 @@
-{
-  "images": 100,
-  "reference_files_are_training_only": true,
-  "distinct_reference_files": 100,
-  "histogram_transforms_reproduced_exactly": true,
-  "saved_pixel_counts_verified": true,
-  "per_image_component_counts_independently_checked": true,
-  "pixel_count_total": 6553600
-}

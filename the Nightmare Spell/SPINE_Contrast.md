@@ -1,6 +1,6 @@
 # Spine-guided grayscale contrast
 
-Nightmare Spell uses **32 px maximum growth** for spine-guided contrast on native 2048 × 2048 GONG Hα grayscale images. The spine detector proposes where to enhance the image. The output is an 8-bit grayscale frame suitable for use as a model input.
+The standalone SPINE command uses **32 px maximum growth** on native 2048 × 2048 GONG Hα grayscale images. Active Nightmare inference uses 32, 8, and 48 px for its base, small, and large segmenters. The spine detector proposes where to enhance the image. The output is an 8-bit grayscale frame suitable for use as a model input.
 
 ## Run it
 
@@ -38,6 +38,6 @@ Global contrast amplified solar texture as well as filaments in the frozen base-
 | 64 px | 98.94% | 17.73% |
 | 128 px | 99.59% | 35.64% |
 
-These figures pool annotated filament-mask pixels over the 106 validation frames with the same near-limb exclusion. At 32 px, the mask covers 2,547,624 of 2,609,197 annotated filament pixels while affecting about half the disk area of the 64 px setting. Instance-segmentation PQ for this grayscale input is unmeasured.
+These figures pool annotated filament-mask pixels over the 106 validation frames with the same near-limb exclusion. At 32 px, the mask covers 2,547,624 of 2,609,197 annotated filament pixels while affecting about half the disk area of the 64 px setting.
 
-[32 px validation report](preprocessing_validation/epoch42_growth_pixel_coverage_32.json) · [64 and 128 px validation report](preprocessing_validation/epoch42_growth_pixel_coverage.json) · [Grayscale comparison](preprocessing_validation/epoch42_contrast_32_vs_64/05_20111112193254Bh.png)
+[32 px validation report](preprocessing_validation/epoch42_growth_pixel_coverage_32.json) · [64 and 128 px validation report](preprocessing_validation/epoch42_growth_pixel_coverage.json) · [Paper coverage record](preprocessing_validation/epoch42_growth_32_16_8_small_filament_coverage.json)

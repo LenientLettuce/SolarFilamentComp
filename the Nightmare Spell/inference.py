@@ -15,18 +15,18 @@ from pipeline.data import load_gray
 
 
 class NightmarePredictor:
-    def __init__(self, device=None):
+    def __init__(self, device=None, *, use_appearance_normalization=True):
         config = read_json(HERE / 'active_inference.json')
         sys.path.insert(0, str(HERE / 'standalone ranker 2x'))
-        from ranker2x import Predictor
+        from spine_nightmare import SpineNightmare
 
         self.run_dir = HERE / config['ranker_run']
-        if config.get("spine_models"):
-            from spine_nightmare import RANKER, SpineNightmare
-            ranker_path = HERE / config["spine_ranker"] if "spine_ranker" in config else RANKER
-            self.standalone = SpineNightmare(HERE / config["spine_models"], device, ranker_path)
-        else:
-            self.standalone = Predictor(self.run_dir, device)
+        self.standalone = SpineNightmare(
+            HERE / config["spine_models"], device, HERE / config["spine_ranker"],
+            expert_overrides=config.get("spine_expert_overrides"),
+            appearance_normalization=(config.get("spine_appearance_normalization")
+                                      if use_appearance_normalization else None),
+        )
         self.device = self.standalone.device
         self.routing_policy = config['routing_policy']
         self.mixed_model = config['pipeline']

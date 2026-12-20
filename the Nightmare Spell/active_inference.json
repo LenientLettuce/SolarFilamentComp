@@ -4,5 +4,22 @@
   "pipeline": "standalone_ranker_2x",
   "ranker_run": "standalone ranker 2x/run_001",
   "spine_models": "SPINE Nightmare",
-  "spine_ranker": "SPINE Nightmare/ranker"
+  "spine_ranker": "SPINE Nightmare/ranker",
+  "spine_appearance_normalization": {
+    "member": "small",
+    "target_center": 129.13350677490234,
+    "target_spread": 13.206766128540039
+  },
+  "spine_expert_overrides": {
+    "small": {
+      "checkpoint": "expert_overrides/base_epoch36.pth",
+      "sha256": "1c3a49033e618bef93f9b5d1b84cba1c70beadd6402a6c3f8cfb593a57bfa843",
+      "max_growth_px": 8
+    },
+    "large": {
+      "checkpoint": "expert_overrides/large_epoch1_fill48.pth",
+      "sha256": "59e28da8955646cb109ed9782342b5cf58f3805c56c3c2a1c99f4ba7586359e4",
+      "max_growth_px": 48
+    }
+  }
 }

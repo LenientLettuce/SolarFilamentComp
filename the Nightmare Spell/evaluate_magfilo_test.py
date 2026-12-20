@@ -56,29 +56,34 @@ def store_annotations(paths):
     return subset, identity
 
 
-def evaluate(limit):
+def evaluate(limit, output_dir=None):
     paths = data.list_images(data.TEST_IMAGES)
     if len(paths) != 180:
         raise ValueError(f"Expected the 180 MAGFiLO test images, got {len(paths)}.")
     subset, labels = store_annotations(paths)
     config = read_json(HERE / "active_inference.json")
-    model_dir = HERE / config["spine_models"]
     ranker_dir = HERE / config.get("spine_ranker", config["ranker_run"])
     router_dir = HERE / config["run_dir"]
-    checkpoint_paths = [*(model_dir / name / "best_model.pth" for name in ("base", "small", "large")),
+    predictor = NightmarePredictor()
+    checkpoint_paths = [*predictor.standalone.checkpoint_paths.values(),
                         ranker_dir / "ranker.pth", router_dir / "router.pth",
                         HERE / "spine_proposal_run_005/spine_proposal.pth"]
-    destination = OUTPUT if limit is None else OUTPUT / "smoke"
+    output = (HERE.parent / "runs/nightmare-experts-40-40-spine-8-48/test_dataverse"
+              if config.get("spine_expert_overrides") else OUTPUT)
+    if config.get("spine_appearance_normalization"):
+        output /= "appearance_normalized"
+    destination = output_dir if output_dir is not None else (output if limit is None else output / "smoke")
     paths = paths if limit is None else paths[:limit]
     truth = ground_truth(subset, [path.name for path in paths])
     inputs = dict(annotation_sha256=labels["release_sha256"], active_configuration=config,
                   files={path.name: sha256(path) for path in paths},
                   weights={path.relative_to(HERE).as_posix(): sha256(path) for path in checkpoint_paths})
+    if config.get("spine_appearance_normalization"):
+        inputs["appearance_recipe_sha256"] = sha256(HERE / "spine_appearance.py")
     manifest = destination / "provenance.json"
     if manifest.exists() and read_json(manifest) != inputs:
         raise ValueError("Cached predictions belong to a different evaluation.")
     write_json(manifest, inputs)
-    predictor = NightmarePredictor()
     if not torch.cuda.is_available():
         raise RuntimeError("The local CUDA GPU is required for the scheduled test evaluation.")
     predicted = {}
@@ -107,4 +112,6 @@ def evaluate(limit):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int)
-    evaluate(parser.parse_args().limit)
+    parser.add_argument("--output-dir", type=Path, help="Directory for this run's predictions and scores")
+    args = parser.parse_args()
+    evaluate(args.limit, args.output_dir)
